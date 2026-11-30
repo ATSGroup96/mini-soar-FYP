@@ -4,68 +4,82 @@
 // Fix Impact Previews of executed fixes were. Adapted from Jiang et al. (2024)
 // without building a digital twin.
 import { useEffect, useState } from "react";
+import { RefreshCw, Eye, Trash2, EyeOff, Plus } from "lucide-react";
 import { api } from "@/lib/api";
-import { Empty } from "@/lib/ui";
+import { Empty, Section, Segmented, Badge, Term, Note, StatCard } from "@/lib/ui";
 
 const RULES = ["network", "data", "interaction", "embedding"];
-
-function Stat({ label, value, sub }: { label: string; value: any; sub?: string }) {
-  return (
-    <div className="border border-edge rounded-lg p-3">
-      <div className="text-xs text-muted">{label}</div>
-      <div className="text-xl font-semibold">{value ?? "–"}</div>
-      {sub && <div className="text-xs text-muted mt-1">{sub}</div>}
-    </div>
-  );
-}
+const RULE_HELP: Record<string, string> = {
+  network: "Network: other hosts log in to it (e.g. a domain controller)",
+  data: "Data: reads or writes its data (e.g. a web app and its database)",
+  interaction: "Interaction: calls it to do its job",
+  embedding: "Embedding: runs on it (a service on its operating system)",
+};
 
 function FixList({ rows, showRemoves, onPreview }: {
   rows: any[]; showRemoves?: boolean; onPreview?: (ip: string, fix: any) => void;
 }) {
-  if (!rows?.length) return <Empty msg="Nothing to fix: no finding would lower the risk." />;
+  if (!rows?.length) return <Empty msg="Nothing to fix" hint="No fix would lower the network's risk." />;
   return (
-    <table className="w-full text-sm">
-      <thead className="bg-panel2">
-        <tr>
-          <th className="th">#</th><th className="th">Fix</th><th className="th">Host</th>
-          <th className="th">Risk drop</th><th className="th">Host CRS</th>
-          {showRemoves && <th className="th">Removes</th>}
-          {onPreview && <th className="th"></th>}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r: any) => (
-          <tr key={`${r.ip}-${r.label}`}>
-            <td className="td">{r.rank}</td>
-            <td className="td">
-              {r.label}{" "}
-              {r.executable ? (
-                <span className="badge bg-low/20 text-low border border-low/40">playbook</span>
-              ) : (
-                <span className="badge bg-panel2 text-muted border border-edge">manual</span>
-              )}
-            </td>
-            <td className="td font-mono text-xs">{r.ip}</td>
-            <td className="td text-low font-semibold">-{r.drop}</td>
-            <td className="td text-xs">{r.host_crs_before} → {r.host_crs_after}</td>
-            {showRemoves && (
-              <td className="td text-xs">
-                {r.removes?.kev ? <span className="text-critical">KEV ×{r.removes.kev} </span> : null}
-                {r.removes?.default_creds ? <span className="text-high">default pw ×{r.removes.default_creds} </span> : null}
-                {r.removes?.findings ? <span className="text-muted">{r.removes.findings} findings</span> : null}
-              </td>
-            )}
-            {onPreview && (
-              <td className="td">
-                <button className="btn text-xs" onClick={() => onPreview(r.ip, r.fix)}>Preview</button>
-              </td>
-            )}
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th className="th w-12">Rank</th><th className="th">Fix</th>
+            <th className="th">Risk removed (<Term k="crs">CRS</Term>)</th>
+            {showRemoves && <th className="th">Removes</th>}
+            {onPreview && <th className="th"><span className="sr-only">Preview</span></th>}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((r: any) => (
+            <tr key={`${r.ip}-${r.label}`} className="row-hover">
+              <td className="td">
+                <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${
+                  r.rank <= 3 ? "bg-accent text-on-accent" : "bg-panel2 border border-edge text-muted"}`}>
+                  {r.rank}
+                </span>
+              </td>
+              <td className="td min-w-[220px]">
+                <div className="font-medium">{r.label}</div>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="ident text-xs text-muted">{r.ip}</span>
+                  {r.executable ? (
+                    <Badge tone="low" title="Mini-SOAR can run this fix for you, with an automatic undo">Automatic playbook</Badge>
+                  ) : (
+                    <Badge title="Needs a person, e.g. install the vendor update">Manual</Badge>
+                  )}
+                </div>
+              </td>
+              <td className="td whitespace-nowrap">
+                <div className="text-low font-semibold tabular-nums">-{r.drop} <span className="text-xs font-normal text-muted">network</span></div>
+                <div className="text-xs text-muted tabular-nums mt-0.5" title="This device's own risk before and after">
+                  device {r.host_crs_before} → <span className={r.host_crs_after < r.host_crs_before ? "text-low font-semibold" : ""}>{r.host_crs_after}</span>
+                </div>
+              </td>
+              {showRemoves && (
+                <td className="td">
+                  <div className="flex flex-wrap gap-1">
+                    {r.removes?.kev ? <Badge tone="critical">{r.removes.kev} KEV</Badge> : null}
+                    {r.removes?.default_creds ? <Badge tone="high">{r.removes.default_creds} default pw</Badge> : null}
+                    {r.removes?.findings ? <Badge>{r.removes.findings} findings</Badge> : null}
+                  </div>
+                </td>
+              )}
+              {onPreview && (
+                <td className="td text-right">
+                  <button className="btn btn-sm" onClick={() => onPreview(r.ip, r.fix)}><Eye size={14} /> Preview</button>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
+
+type Tab = "components" | "dependencies" | "checks";
 
 export default function PrioritizationPanel({ onPreview, reloadKey = 0 }: {
   onPreview?: (ip: string, fix: any) => void; reloadKey?: number;
@@ -75,6 +89,7 @@ export default function PrioritizationPanel({ onPreview, reloadKey = 0 }: {
   const [msg, setMsg] = useState("");
   const [dep, setDep] = useState({ from: "", to: "", rule: "network", note: "" });
   const [showBase, setShowBase] = useState(false);
+  const [tab, setTab] = useState<Tab>("components");
 
   function load() {
     api.prioritization().then((x) => { setT(x); setErr(""); }).catch((e) => setErr(e.message));
@@ -101,154 +116,179 @@ export default function PrioritizationPanel({ onPreview, reloadKey = 0 }: {
     } catch (e: any) { setMsg(e.message); }
   }
 
-  if (err) return <div className="card border-critical/40 text-critical text-sm">Patch prioritization: {err}</div>;
-  if (!t) return <div className="card text-sm text-muted">Loading patch prioritization…</div>;
+  if (err) return <Note tone="critical" title="Patch prioritization is not available">{err}</Note>;
+  if (!t) return <Section><div className="text-sm text-muted">Working out the ranking…</div></Section>;
 
   const acc = t.accuracy || {};
   const cmp = t.comparison || {};
   const comps = t.improved?.components || [];
   const deps = t.improved?.dependencies || [];
+  const k = cmp.k ?? 5;
 
   return (
-    <div className="card space-y-4">
-      <div>
-        <div className="text-sm font-semibold">Patch prioritization — dependency model and ranked fixes</div>
-        <p className="text-xs text-muted mt-1">
-          Component risk CRS = criticality (CCS, from how many components depend on it, weighted by
-          asset importance) × vulnerability score (CVS, from our EPSS/KEV-aware finding risk).
-          Method adapted from {t.paper}. Every fix is tried on a copy of the model in memory;
-          nothing here is executed.
-        </p>
-        {!t.ready && (
-          <div className="mt-2 p-2 rounded-lg bg-high/10 border border-high/30 text-xs">
-            Running with defaults. Run <span className="font-mono">{t.migration}</span> in
-            Supabase to save asset importance, manual dependencies and fix previews.
-          </div>
-        )}
-      </div>
+    <div className="space-y-5">
+      {!t.ready && (
+        <Note tone="high" title="Running with default settings">
+          Run <span className="ident">{t.migration}</span> in Supabase to save asset importance, manual
+          dependencies and fix previews.
+        </Note>
+      )}
 
-      <div className="grid md:grid-cols-4 gap-3">
-        <Stat label="Network risk (avg host CRS)" value={t.improved?.network_avg}
-              sub={`total ${t.improved?.network_total}`} />
-        <Stat label="Prediction accuracy" value={acc.accuracy_pct != null ? `${acc.accuracy_pct}%` : "–"}
-              sub={acc.checked ? `${acc.matched}/${acc.checked} fixes predicted right · mean error ${acc.mean_error}`
-                               : "no verified fix checked yet"} />
-        <Stat label={`Dangerous fixes in top ${cmp.k ?? 5} (ours)`} value={cmp.ours?.dangerous_in_top_k}
-              sub={`first at #${cmp.ours?.first_dangerous_rank ?? "–"}`} />
-        <Stat label={`Dangerous fixes in top ${cmp.k ?? 5} (paper baseline)`} value={cmp.baseline?.dangerous_in_top_k}
-              sub={`first at #${cmp.baseline?.first_dangerous_rank ?? "–"} · overlap ${cmp.overlap ?? 0}`} />
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard label="Network risk" term="crs" value={t.improved?.network_avg ?? "–"}
+          sub={`average device risk (total ${t.improved?.network_total ?? "–"})`} />
+        <StatCard label="Prediction accuracy" value={acc.accuracy_pct != null ? `${acc.accuracy_pct}%` : "–"}
+          tone={acc.accuracy_pct != null && acc.accuracy_pct >= 80 ? "low" : "default"}
+          sub={acc.checked ? `${acc.matched} of ${acc.checked} fixes came out as predicted` : "no fix checked by a re-scan yet"} />
+        <StatCard label={`Dangerous fixes in top ${k}: ours`} value={cmp.ours?.dangerous_in_top_k ?? "–"} tone="low"
+          sub={`first one at rank ${cmp.ours?.first_dangerous_rank ?? "–"}`} />
+        <StatCard label={`Dangerous fixes in top ${k}: paper`} value={cmp.baseline?.dangerous_in_top_k ?? "–"}
+          sub={`first one at rank ${cmp.baseline?.first_dangerous_rank ?? "–"}, ${cmp.overlap ?? 0} in common`} />
       </div>
-      <div className="text-xs text-muted">{cmp.note}</div>
+      {cmp.note && <p className="text-xs text-muted -mt-2">{cmp.note} The more of them near the top, the better the ranking.</p>}
 
-      <div>
-        <div className="flex justify-between items-center mb-2">
-          <div className="text-sm font-semibold">
-            {showBase ? "Patch priority — paper baseline (CVSS only)" : "Patch priority — our model"}
-          </div>
-          <div className="flex gap-2">
-            <button className="btn text-xs" onClick={() => setShowBase(!showBase)}>
-              {showBase ? "Show our model" : "Compare with paper baseline"}
-            </button>
-            <button className="btn text-xs" onClick={load}>Refresh</button>
-          </div>
-        </div>
+      <Section flush
+        title={showBase ? "Fix order: the paper's baseline (CVSS only)" : "Fix order: our model"}
+        sub={showBase
+          ? "Jiang et al. (2024) score components with CVSS alone. Shown for comparison."
+          : "Biggest risk reduction first. Our model adds EPSS, KEV, default passwords and asset importance."}
+        actions={
+          <>
+            <Segmented<"ours" | "paper"> label="Ranking" value={showBase ? "paper" : "ours"}
+              onChange={(v) => setShowBase(v === "paper")}
+              options={[{ value: "ours", label: "Our model" }, { value: "paper", label: "Paper baseline" }]} />
+            <button className="btn btn-sm" onClick={load} title="Work out the ranking again"><RefreshCw size={14} /> Refresh</button>
+          </>
+        }>
         <FixList rows={showBase ? t.baseline_ranking : t.ranking} showRemoves onPreview={onPreview} />
-      </div>
+      </Section>
 
-      <div className="grid lg:grid-cols-2 gap-4">
-        <div>
-          <div className="text-sm font-semibold mb-2">Components (highest CRS first)</div>
-          {comps.length ? (
-            <table className="w-full text-sm">
-              <thead className="bg-panel2">
+      <Section flush title="How the ranking is worked out"
+        sub={<>Component risk <Term k="crs">CRS</Term> = <Term k="ccs">CCS</Term> × <Term k="cvs">CVS</Term>, for every component of every device.</>}
+        actions={
+          <Segmented<Tab> label="Model details" value={tab} onChange={setTab} options={[
+            { value: "components", label: "Components", count: comps.length },
+            { value: "dependencies", label: "Dependencies", count: deps.length },
+            { value: "checks", label: "Prediction checks", count: t.recent_checks?.length || 0 },
+          ]} />
+        }>
+        {tab === "components" && (comps.length ? (
+          <div className="table-wrap">
+            <table>
+              <thead>
                 <tr>
                   <th className="th">Component</th><th className="th">Importance</th>
-                  <th className="th">Depend on it</th><th className="th">CCS</th>
-                  <th className="th">CVS</th><th className="th">CRS</th>
+                  <th className="th">Depend on it</th><th className="th"><Term k="ccs">CCS</Term></th>
+                  <th className="th"><Term k="cvs">CVS</Term></th><th className="th"><Term k="crs">CRS</Term></th>
                 </tr>
               </thead>
               <tbody>
                 {comps.slice(0, 20).map((c: any) => (
-                  <tr key={c.id}>
+                  <tr key={c.id} className="row-hover">
                     <td className="td">
-                      <div>{c.name}</div>
-                      <div className="font-mono text-xs text-muted">{c.id}</div>
+                      <div className="font-medium">{c.name}</div>
+                      <div className="ident text-xs text-muted">{c.id}</div>
                     </td>
-                    <td className="td text-xs">{c.importance}</td>
-                    <td className="td">{c.dependents}</td>
-                    <td className="td">{c.ccs}</td>
-                    <td className="td">{c.cvs}</td>
-                    <td className="td font-semibold">{c.crs}</td>
+                    <td className="td text-sm capitalize">{c.importance}</td>
+                    <td className="td tabular-nums">{c.dependents}</td>
+                    <td className="td tabular-nums">{c.ccs}</td>
+                    <td className="td tabular-nums">{c.cvs}</td>
+                    <td className="td tabular-nums font-semibold">{c.crs}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          ) : <Empty msg="No components yet. Run a scan." />}
-        </div>
+            {comps.length > 20 && <div className="px-5 py-2 text-xs text-muted border-t border-edge">Showing the 20 riskiest of {comps.length}.</div>}
+          </div>
+        ) : <Empty msg="No components yet" hint="Run a scan." />)}
 
-        <div>
-          <div className="text-sm font-semibold mb-2">Dependencies ("A depends on B")</div>
-          <div className="max-h-72 overflow-auto border border-edge rounded-lg">
+        {tab === "dependencies" && (
+          <div>
             {deps.length ? (
-              <table className="w-full text-xs">
-                <tbody>
-                  {deps.map((d: any) => (
-                    <tr key={`${d.from}-${d.to}`}>
-                      <td className="td font-mono">{d.from}</td>
-                      <td className="td">→</td>
-                      <td className="td font-mono">{d.to}</td>
-                      <td className="td">{d.rule}</td>
-                      <td className="td text-muted">{d.source}</td>
-                      <td className="td">
-                        {d.source === "manual" && d.id ? (
-                          <button className="btn text-xs" onClick={() => removeDep(d.id)}>Remove</button>
-                        ) : (
-                          <button className="btn text-xs" onClick={() => addDep(false, d.from, d.to, d.rule)}>Hide</button>
-                        )}
-                      </td>
+              <div className="table-wrap max-h-[420px] overflow-y-auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th className="th">This component</th><th className="th">depends on</th>
+                      <th className="th">Rule</th><th className="th">Added by</th>
+                      <th className="th"><span className="sr-only">Action</span></th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : <div className="p-3"><Empty msg="No dependencies yet." /></div>}
+                  </thead>
+                  <tbody>
+                    {deps.map((d: any) => (
+                      <tr key={`${d.from}-${d.to}`} className="row-hover">
+                        <td className="td"><span className="ident text-xs">{d.from}</span></td>
+                        <td className="td"><span className="ident text-xs">{d.to}</span></td>
+                        <td className="td text-sm"><span title={RULE_HELP[d.rule]} className="capitalize">{d.rule}</span></td>
+                        <td className="td text-sm text-muted">{d.source === "manual" ? "Admin" : "Automatic"}</td>
+                        <td className="td text-right">
+                          {d.source === "manual" && d.id ? (
+                            <button className="btn btn-sm" onClick={() => removeDep(d.id)}><Trash2 size={13} /> Remove</button>
+                          ) : (
+                            <button className="btn btn-sm" onClick={() => addDep(false, d.from, d.to, d.rule)}
+                              title="Ignore this automatic dependency"><EyeOff size={13} /> Hide</button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <Empty msg="No dependencies yet" />}
+            <form className="border-t border-edge px-5 py-4 bg-panel2/50" onSubmit={(e) => { e.preventDefault(); if (dep.from && dep.to) addDep(true); }}>
+              <div className="text-sm font-semibold">Add a dependency (admin)</div>
+              <div className="hint mt-0.5 mb-3">Component id is <span className="ident">IP|os</span> or <span className="ident">IP|port</span>, e.g. <span className="ident">192.168.56.101|80</span></div>
+              <div className="flex flex-wrap gap-2 items-end">
+                <div>
+                  <label className="label" htmlFor="dep-from">This component</label>
+                  <input id="dep-from" className="input w-48 font-mono text-[13px]" placeholder="192.168.56.102|80" value={dep.from}
+                    onChange={(e) => setDep({ ...dep, from: e.target.value })} />
+                </div>
+                <div>
+                  <label className="label" htmlFor="dep-to">depends on</label>
+                  <input id="dep-to" className="input w-48 font-mono text-[13px]" placeholder="192.168.56.101|3306" value={dep.to}
+                    onChange={(e) => setDep({ ...dep, to: e.target.value })} />
+                </div>
+                <div>
+                  <label className="label" htmlFor="dep-rule">Rule</label>
+                  <select id="dep-rule" className="select" value={dep.rule} onChange={(e) => setDep({ ...dep, rule: e.target.value })}
+                    title={RULE_HELP[dep.rule]}>
+                    {RULES.map((r) => <option key={r} value={r}>{r.charAt(0).toUpperCase() + r.slice(1)}</option>)}
+                  </select>
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={!dep.from || !dep.to}><Plus size={15} /> Add</button>
+              </div>
+              <div className="hint">{RULE_HELP[dep.rule]}</div>
+              {msg && <div className="text-sm mt-2" role="status">{msg}</div>}
+            </form>
           </div>
-          <div className="mt-3 text-xs text-muted">Add one (admin). Component id: IP|os or IP|port, e.g. 192.168.56.101|80</div>
-          <div className="flex flex-wrap gap-2 mt-1">
-            <input className="bg-panel2 border border-edge rounded-lg px-2 py-1 text-xs w-44"
-                   placeholder="from (depends…)" value={dep.from}
-                   onChange={(e) => setDep({ ...dep, from: e.target.value })} />
-            <input className="bg-panel2 border border-edge rounded-lg px-2 py-1 text-xs w-44"
-                   placeholder="to (…on this)" value={dep.to}
-                   onChange={(e) => setDep({ ...dep, to: e.target.value })} />
-            <select className="bg-panel2 border border-edge rounded-lg px-2 py-1 text-xs"
-                    value={dep.rule} onChange={(e) => setDep({ ...dep, rule: e.target.value })}>
-              {RULES.map((r) => <option key={r} value={r}>{r}</option>)}
-            </select>
-            <button className="btn btn-primary text-xs" disabled={!dep.from || !dep.to}
-                    onClick={() => addDep(true)}>Add</button>
-          </div>
-          {msg && <div className="text-xs mt-2">{msg}</div>}
-        </div>
-      </div>
+        )}
 
-      {t.recent_checks?.length > 0 && (
-        <div>
-          <div className="text-sm font-semibold mb-2">Fix Impact Preview checks (prediction vs. real re-scan)</div>
-          <ul className="text-xs space-y-1">
-            {t.recent_checks.map((c: any) => (
-              <li key={c.remediation_id} className="flex justify-between border border-edge rounded-lg p-2">
-                <span>
-                  {c.action} {JSON.stringify(c.params)} on <span className="font-mono">{c.ip}</span>
-                  {c.result.misses?.length ? <span className="text-critical"> · {c.result.misses.join(", ")}</span> : null}
-                </span>
-                <span className={c.result.match ? "text-low" : "text-critical"}>
-                  {c.result.match ? "✓ matched" : "✗ missed"} · predicted {c.result.predicted_crs} / actual {c.result.actual_crs}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        {tab === "checks" && (t.recent_checks?.length > 0 ? (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr><th className="th">Fix</th><th className="th">Device</th><th className="th">Predicted</th><th className="th">Actual</th><th className="th">Result</th></tr>
+              </thead>
+              <tbody>
+                {t.recent_checks.map((c: any) => (
+                  <tr key={c.remediation_id} className="row-hover">
+                    <td className="td text-sm">{c.action} <span className="ident text-xs text-muted">{JSON.stringify(c.params)}</span></td>
+                    <td className="td"><span className="ident">{c.ip}</span></td>
+                    <td className="td tabular-nums">{c.result.predicted_crs}</td>
+                    <td className="td tabular-nums">{c.result.actual_crs}</td>
+                    <td className="td">
+                      {c.result.match ? <Badge tone="low">As predicted</Badge> : <Badge tone="critical">Missed</Badge>}
+                      {c.result.misses?.length ? <div className="text-xs text-critical mt-1">{c.result.misses.join(", ")}</div> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty msg="No fix has been checked yet" hint="After a fix runs, the next scan compares the real result with its preview." />)}
+        <div className="px-5 py-3 border-t border-edge text-xs text-muted">Method adapted from {t.paper}.</div>
+      </Section>
     </div>
   );
 }

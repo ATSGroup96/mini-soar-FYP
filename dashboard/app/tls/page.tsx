@@ -2,7 +2,7 @@
 import Topbar from "@/components/Topbar";
 import ConfigNotice from "@/components/ConfigNotice";
 import { useTable } from "@/lib/useData";
-import { Empty } from "@/lib/ui";
+import { Empty, Section, Badge, StatCard } from "@/lib/ui";
 import { useMemo } from "react";
 
 // show just the CN of a long X.509 name (full name on hover)
@@ -12,6 +12,8 @@ function cn(name?: string) {
   return <span title={name}>{m ? m[1] : name}</span>;
 }
 
+const OLD_TLS = ["SSLv2", "SSLv3", "TLSv1", "TLSv1.0", "TLSv1.1"];
+
 export default function TlsPage() {
   const { rows } = useTable<any>("tls_certs", { orderBy: "days_to_expiry", ascending: true });
   const assets = useTable<any>("assets");
@@ -20,39 +22,61 @@ export default function TlsPage() {
     assets.rows.forEach((a: any) => (m[a.id] = String(a.ip)));
     return m;
   }, [assets.rows]);
+  const expired = rows.filter((c) => c.is_expired).length;
+  const soon = rows.filter((c) => !c.is_expired && (c.days_to_expiry ?? 99) < 30).length;
+  const weak = rows.filter((c) => c.weak_sig_alg || c.is_self_signed || OLD_TLS.includes(c.tls_version)).length;
+
   return (
     <div>
-      <Topbar title="TLS / SSL Certificates" />
-      <div className="p-6 space-y-4">
+      <Topbar title="TLS certificates" />
+      <div className="p-4 sm:p-6 space-y-5">
         <ConfigNotice />
-        <div className="card p-0 overflow-hidden">
-          <table className="w-full">
-            <thead className="bg-panel2">
-              <tr>
-                <th className="th">Host:Port</th><th className="th">Subject</th><th className="th">Issuer</th>
-                <th className="th">Expires in</th><th className="th">TLS</th><th className="th">Flags</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((c) => (
-                <tr key={c.id} className="hover:bg-panel2/50">
-                  <td className="td font-mono text-xs">{ipOf[c.asset_id] || ""}:{c.port}</td>
-                  <td className="td text-xs">{cn(c.subject)}</td>
-                  <td className="td text-xs text-muted">{cn(c.issuer)}</td>
-                  <td className={`td text-sm ${c.is_expired ? "text-critical" : (c.days_to_expiry ?? 99) < 30 ? "text-high" : "text-low"}`}>
-                    {c.is_expired ? "expired" : `${c.days_to_expiry ?? "?"}d`}
-                  </td>
-                  <td className="td text-xs">{c.tls_version || "–"}</td>
-                  <td className="td space-x-1">
-                    {c.is_self_signed && <span className="badge bg-medium/20 text-medium border border-medium/40">self-signed</span>}
-                    {c.weak_sig_alg && <span className="badge bg-high/20 text-high border border-high/40">weak sig</span>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!rows.length && <Empty msg="No certificates inspected yet." />}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatCard label="Certificates checked" value={rows.length} />
+          <StatCard label="Expired" value={expired} tone={expired ? "critical" : "low"} />
+          <StatCard label="Expire within 30 days" value={soon} tone={soon ? "high" : "low"} />
+          <StatCard label="Weak or self-signed" value={weak} tone={weak ? "high" : "low"} sub="old protocol, SHA-1 or no trusted issuer" />
         </div>
+        <Section flush title="Certificates" sub="Soonest to expire first. Hover a name to see the full subject.">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th className="th">Service</th><th className="th">Issued to</th><th className="th">Issued by</th>
+                  <th className="th">Expires</th><th className="th">Protocol</th><th className="th">Problems</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((c) => {
+                  const days = c.days_to_expiry ?? 99;
+                  return (
+                    <tr key={c.id} className="row-hover">
+                      <td className="td"><span className="ident">{(ipOf[c.asset_id] || "").split("/")[0]}</span><span className="ident text-muted">:{c.port}</span></td>
+                      <td className="td text-sm">{cn(c.subject)}</td>
+                      <td className="td text-sm text-muted">{cn(c.issuer)}</td>
+                      <td className="td">
+                        {c.is_expired ? <Badge tone="critical">Expired</Badge>
+                          : days < 30 ? <Badge tone="high">in {c.days_to_expiry} days</Badge>
+                          : <span className="text-sm">in {c.days_to_expiry ?? "?"} days</span>}
+                      </td>
+                      <td className="td text-sm">
+                        {c.tls_version ? (OLD_TLS.includes(c.tls_version) ? <Badge tone="high">{c.tls_version}</Badge> : c.tls_version) : "–"}
+                      </td>
+                      <td className="td">
+                        <div className="flex flex-wrap gap-1">
+                          {c.is_self_signed && <Badge tone="medium" title="Not signed by a trusted authority">Self-signed</Badge>}
+                          {c.weak_sig_alg && <Badge tone="high" title={c.weak_sig_alg}>Weak signature</Badge>}
+                          {!c.is_self_signed && !c.weak_sig_alg && !c.is_expired && <span className="text-sm text-low">None</span>}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {!rows.length && <Empty msg="No certificates checked yet" hint="They are read on every scan from HTTPS, mail, LDAP and database ports." />}
+        </Section>
       </div>
     </div>
   );

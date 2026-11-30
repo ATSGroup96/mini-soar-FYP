@@ -178,6 +178,12 @@ PDF: grouped findings (host/ports/version), default creds + TLS, prioritization 
 remediation history, "ATT&CK" heading fixed. Tests: 511 pass, 1 skip. tsc --noEmit on the PC: 0 errors.
 Real 18 Nov data: 482 -> 735 CVE rows (new ones almost all unconfirmed Samba), confirmed 283 -> 188, tickets 51 -> 38.
 
+## v16 (2026-11-30): dashboard redesign (UI only)
+Tokens as CSS variables (app/globals.css, Day default + Night via html[data-theme]); same Tailwind colour names.
+lib/nav.ts = stages + per-page purpose/help; components/AppShell (sidebar drawer, theme provider),
+Topbar = stage, title, purpose, help, scan; lib/ui = Badge/Section/Note/Segmented/Stepper/Term (glossary)/labels.
+lib/theme.useColors() for charts + Cytoscape. System fonts only (no next/font download). Logic unchanged.
+
 ## TODO (v15)
 1. Supabase: run migration 007 (after 006). `run.bat update`, `run.bat test`, restart, ONE scan.
 2. docs/LAB_CHECKLIST.md rows 1.6-1.10, 3.4, 5.8, 8.5, 8.6 (v15 checks), then the older rows.

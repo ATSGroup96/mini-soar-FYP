@@ -5,6 +5,31 @@ Every change made to the project, newest first, in simple words. Each entry says
 
 ---
 
+## v16 — Dashboard redesign (30 Nov 2026)
+
+UI only: no API call, table, permission or workflow changed. `tsc --noEmit` 0 errors.
+
+- **Day / Night themes.** Day (light, default) is readable on a projector; Night is the old dark look,
+  redone. Toggle in the top bar, remembered per browser. All text meets WCAG AA contrast.
+- **Navigation follows the loop.** Sidebar groups pages by Discover, Assess, Prioritize, Fix, Prove;
+  the header shows "Step n of 5", a one-line purpose and a "How this page works" guide
+  (`dashboard/lib/nav.ts` is the single place for these texts). Phone: the sidebar is a drawer.
+- **Plain language.** `block_port` is "Block port 23/tcp", `dry_run` is "Awaiting approval", etc.;
+  CVSS, EPSS, KEV, ML risk, CRS/CCS/CVS, SLA, 2FA have hover explanations.
+- **Overview:** grade with a sentence, "Needs attention" list linking to each job, trend chart with
+  separate axes for risk (0-100) and finding count (the old chart mixed them on one axis).
+- **Tickets:** To do / Overdue / Closed tabs, search, deadline under the status, a labelled fix form.
+- **Remediation:** the safety gate shown as four steps, a progress stepper per fix, filter for
+  "Waiting for approval".
+- **Vulnerabilities:** host:port column, "why this score" as bars, 100 rows at a time.
+- **Patch prioritization:** fixed overlapping tables (components / dependencies / checks are tabs),
+  ours vs baseline as a switch, labelled preview form.
+- **Topology:** visual legend, more spacing, "Devices by risk" list.
+- **Fonts:** Segoe UI, Bahnschrift and Cascadia Mono, all built into Windows: no download, the build
+  works offline.
+
+---
+
 ## v15 — Fixes from the module-by-module test (30 Nov 2026)
 
 **In one line:** every problem the module-by-module test found is fixed, each with a test.
