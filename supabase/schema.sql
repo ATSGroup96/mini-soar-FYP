@@ -440,7 +440,7 @@ create table if not exists public.asset_changes (
   asset_id    uuid references public.assets(id) on delete cascade,
   scan_id     uuid references public.scans(id) on delete set null,
   kind        text not null check (kind in
-                ('new_asset','port_opened','port_closed','version_changed')),
+                ('new_asset','port_opened','port_closed','version_changed','mac_changed')),
   port        int,
   detail      jsonb not null default '{}'::jsonb,
   created_at  timestamptz not null default now()

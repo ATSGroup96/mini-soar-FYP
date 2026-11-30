@@ -252,7 +252,9 @@ or click **Run scan** (top-right) in the dashboard.
 
 ### 2. See CVEs, EPSS and KEV
 - **Vulnerabilities** page: findings for vsftpd 2.3.4, UnrealIRCd, Samba, etc.
-  vsftpd 2.3.4 (**CVE-2011-2523**) should carry a high EPSS and a **KEV** badge.
+  vsftpd 2.3.4 (**CVE-2011-2523**) should carry a very high EPSS (about 0.9). It is
+  **not** on CISA KEV, so it has no KEV badge. KEV badges appear only on CVEs CISA
+  lists (a handful on Metasploitable; the Vulnerabilities page filter shows which).
 - Click a row → **"explain"** shows the ML risk breakdown
   (e.g. *"Listed on CISA KEV (+…)", "Service still uses a default credential (+…)"*).
 

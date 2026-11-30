@@ -128,7 +128,8 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
 
     rogue_count = 0
     changes = {"new_assets": 0, "ports_opened": 0, "ports_closed": 0,
-               "versions_changed": 0, "inconclusive_hosts": 0, "watchlist_hits": 0}
+               "versions_changed": 0, "inconclusive_hosts": 0, "watchlist_hits": 0,
+               "mac_changed": 0}
     for h in host_results:
         asset_id = _upsert_asset(client, h)
         if h.get("is_rogue"):
@@ -136,6 +137,16 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
         if h.get("_new_asset"):
             changes["new_assets"] += 1
             _record_change(client, asset_id, scan_id, "new_asset", None, {"ip": h["ip"]})
+        if h.get("_mac_changed"):
+            old, new = h["_mac_changed"]
+            changes["mac_changed"] += 1
+            _record_change(client, asset_id, scan_id, "mac_changed", None,
+                           {"from": old, "to": new})
+            log_event("engine", "change.mac_changed", h["ip"], {"from": old, "to": new})
+            notify(client, "high", "Device hardware changed",
+                   f"{h['ip']}: MAC address changed from {old} to {new}. A different "
+                   f"device now uses this IP (spoofing or replaced machine). It must be "
+                   f"authorized again.", "/assets")
         if h.get("is_rogue") and h.get("_new_asset"):
             # alert once, when an unauthorized device first appears
             notify(client, "high", "Rogue / unknown device",
@@ -192,13 +203,30 @@ def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict) -> N
         _insert_tls(client, asset_id, cert)
 
     existing = _known_vulns(client, asset_id)
+    # the database allows one row per (asset, CVE, service). A Nuclei template
+    # for a CVE and the version matcher can report the same CVE on the same
+    # port; the second one is merged into the first row instead of being lost
+    # in a failed insert.
+    by_cve: dict[tuple, dict] = {(r.get("cve_id"), r.get("service_id")): r
+                                 for r in existing.values() if r.get("cve_id")}
     seen_vulns: set[tuple[str, str | None]] = set()
     for v in h.get("vulnerabilities", []):
         sid = svc_id_by_port.get(v.get("port"))
         key = (finding_id(v), sid)
         was = existing.get(key)
-        _insert_vuln(client, asset_id, sid, v, was)
+        twin = by_cve.get((v.get("cve_id"), sid)) if v.get("cve_id") else None
+        if was is None and twin is not None:
+            _merge_vuln(client, twin, v)
+            seen_vulns.add((finding_id(twin), sid))
+            if (finding_id(twin), sid) not in existing:
+                existing[(finding_id(twin), sid)] = twin
+            continue
+        new_id = _insert_vuln(client, asset_id, sid, v, was)
         seen_vulns.add(key)
+        if v.get("cve_id") and (was or new_id):
+            by_cve[(v["cve_id"], sid)] = was or {
+                "id": new_id, "cve_id": v["cve_id"], "service_id": sid,
+                "finding_key": finding_id(v), "status": "open", "_new": True}
         if _newly_watched(v, was):
             changes["watchlist_hits"] += 1
             log_event("engine", "watchlist.hit", h["ip"], {"cve": v.get("cve_id")})
@@ -220,15 +248,31 @@ def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict) -> N
 
 
 # ----------------------------------------------------------------------- assets
+def _norm_mac(mac) -> str | None:
+    m = str(mac or "").strip().lower().replace("-", ":")
+    return m or None
+
+
 def _upsert_asset(client, h: dict) -> str:
     ip, mac = h["ip"], h.get("mac")
-    existing = client.table("assets").select("id,is_authorized").eq("ip", ip).execute().data
+    existing = client.table("assets").select("id,is_authorized,mac").eq("ip", ip).execute().data
     now = _now()
 
-    is_rogue = not (existing and existing[0].get("is_authorized"))
+    old_mac = _norm_mac(existing[0].get("mac")) if existing else None
+    new_mac = _norm_mac(mac)
+    mac_changed = bool(old_mac and new_mac and old_mac != new_mac)
+    h["_mac_changed"] = (old_mac, new_mac) if mac_changed else None
+    authorized = bool(existing and existing[0].get("is_authorized"))
+    payload_extra = {}
+    if mac_changed and authorized:
+        # same IP, different hardware: possibly a spoofed or replaced device.
+        # The admin approved the OLD device, so it must be approved again.
+        authorized = False
+        payload_extra["is_authorized"] = False
+    is_rogue = not authorized
     h["is_rogue"] = is_rogue
     h["_new_asset"] = not existing
-    payload = {"ip": ip, "last_seen": now, "is_rogue": is_rogue}
+    payload = {"ip": ip, "last_seen": now, "is_rogue": is_rogue, **payload_extra}
     if h.get("scan_ok", True):
         payload.update({"mac": mac, "hostname": h.get("hostname"),
                         "os_guess": h.get("os_guess"), "os_accuracy": h.get("os_accuracy")})
@@ -344,7 +388,7 @@ def _known_vulns(client, asset_id: str) -> dict:
     """{(finding id, service_id): row} as stored before this scan."""
     try:
         rows = (client.table("vulnerabilities")
-                .select("id,cve_id,finding_key,service_id,status,ml_reasons")
+                .select("id,cve_id,finding_key,service_id,status,ml_reasons,ml_risk_score")
                 .eq("asset_id", asset_id).execute().data)
     except Exception:
         try:      # database before migration 006 (no finding_key column)
@@ -392,25 +436,49 @@ def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | No
         # (accepted / false_positive) survive; new rows default to 'open'
     }
 
-    def write(payload: dict) -> None:
+    def write(payload: dict):
         if existing:
             client.table("vulnerabilities").update(payload).eq("id", existing["id"]).execute()
-        else:
-            client.table("vulnerabilities").insert(payload).execute()
+            return existing["id"]
+        res = client.table("vulnerabilities").insert(payload).execute()
+        return res.data[0]["id"] if res.data else None
 
     try:
-        write(row)
+        return write(row)
     except Exception:
         # database before migration 006 (no source / finding_key / title / evidence)
         # or before v2 (no confidence): only CVE findings can be stored there
         for k in ("source", "finding_key", "title", "evidence", "confidence"):
             row.pop(k, None)
         if not row.get("cve_id"):
-            return
+            return None
         try:
-            write(row)
+            return write(row)
         except Exception:
-            pass  # a transient error should not abort the whole scan
+            return None  # a transient error should not abort the whole scan
+
+
+def _merge_vuln(client, row: dict, v: dict) -> None:
+    """Second report of the same CVE on the same service: add what it adds.
+    A tool that SAW the flaw on the live service confirms the version match."""
+    upd: dict = {}
+    if (v.get("source") or "cve") != "cve":
+        upd["confidence"] = "version-confirmed"
+        if v.get("evidence"):
+            upd["evidence"] = str(v["evidence"])[:1000]
+    if v.get("ml_risk_score") is not None and \
+            float(v["ml_risk_score"]) > float(row.get("ml_risk_score") or 0):
+        upd["ml_risk_score"] = v["ml_risk_score"]
+    if v.get("in_kev"):
+        upd["in_kev"] = True
+    if row.get("status") == "remediated" and not row.get("_new"):
+        upd["status"] = "open"                  # it is back
+    if not upd:
+        return
+    try:
+        client.table("vulnerabilities").update(upd).eq("id", row["id"]).execute()
+    except Exception:
+        pass
 
 
 def _resolve_missing_vulns(client, existing: dict, seen: set) -> None:

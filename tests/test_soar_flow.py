@@ -117,8 +117,22 @@ def test_unconfirmed_version_does_not_open_a_ticket(supa):
     h = make_host()
     for v in h["vulnerabilities"]:
         v["confidence"] = "version-unconfirmed"
+        v["in_kev"] = False
     ticketing.open_tickets_for_scan([scan(supa, h)])
     assert by_title(supa, "CVE-") == []
+
+
+def test_unconfirmed_but_kev_listed_cve_gets_a_marked_ticket(supa):
+    """v15: a CVE exploited in the wild is worth a 'check the version' ticket
+    even when the version match is only a maybe (CVE-2020-1472 Zerologon)."""
+    h = make_host()
+    for v in h["vulnerabilities"]:
+        v["confidence"] = "version-unconfirmed"
+        v["in_kev"] = v["cve_id"] == "CVE-2011-2523"
+    ticketing.open_tickets_for_scan([scan(supa, h)])
+    cve = by_title(supa, "CVE-")
+    assert [t["title"] for t in cve] == ["CVE-2011-2523 on ftp:21 [KEV] [unconfirmed] (192.168.56.101)"]
+    assert cve[0]["description"].startswith("On CISA KEV (exploited in the wild). The installed version")
 
 
 def test_low_risk_cve_gets_no_ticket_but_watchlisted_one_does(supa):
@@ -140,6 +154,7 @@ def test_watchlisted_unconfirmed_cve_gets_a_marked_ticket(supa):
     h = make_host()
     for v in h["vulnerabilities"]:
         v["confidence"] = "version-unconfirmed"
+        v["in_kev"] = False
     h["vulnerabilities"][1]["on_watchlist"] = True                      # CVE-2008-0166 on ssh:22
     ticketing.open_tickets_for_scan([scan(supa, h)])
     cve = by_title(supa, "CVE-")
@@ -413,9 +428,14 @@ def test_kill_switch_stops_the_worker_from_changing_hosts(supa, ticket, admin, h
     set_env(FORCE_DRY_RUN="true")
     worker.run_once(supa)
     rem = supa.rows("remediations")[0]
-    assert "FORCE_DRY_RUN is on" in rem["result_output"] and host_ssh["ran"] == []
+    assert "FORCE_DRY_RUN" in rem["result_output"] and host_ssh["ran"] == []
+    # v15: not "succeeded" (nothing ran) and cannot be rolled back
+    assert rem["status"] == "failed" and rem["result_output"].startswith("Not executed")
     assert rem["verified_fixed"] is None
-    assert by_title(supa, "Clear-text")[0]["status"] != "resolved"
+    t = by_title(supa, "Clear-text")[0]
+    assert t["status"] == "open"
+    with pytest.raises(RuntimeError, match="FORCE_DRY_RUN"):
+        approval.rollback_with_totp(rem["id"], admin, "000000")
 
 
 def test_row_without_target_fails_cleanly(supa, host_ssh):

@@ -5,6 +5,90 @@ Every change made to the project, newest first, in simple words. Each entry says
 
 ---
 
+## v15 — Fixes from the module-by-module test (30 Nov 2026)
+
+**In one line:** every problem the module-by-module test found is fixed, each with a test.
+511 tests pass (1 skipped: PyTorch). Nothing in the proposal's scope was removed.
+
+### A. Scanning (proposal: Scapy + Nmap discovery, port/service scan)
+
+| # | Problem | Fix | Files |
+|---|---|---|---|
+| 1 | The port list (34 ports) missed ports other checks need: WinRM 5985/5986 (NetExec), LDAP/Kerberos 88/389/636/3268/3269 (dependency rule), the vsftpd backdoor 6200, Redis 6379, MongoDB 27017, TLS 465/587/990/5061/8443/9443. Those checks could never fire | 50 ports now; a test fails if any later check uses a port the scan does not look at | `scanner/port_scan.py` |
+| 2 | On Windows (your mode) the Scapy ARP sweep was switched off | Scapy now sends on the adapter that routes to the lab (`conf.route`), so the VirtualBox adapter is used, not Wi-Fi. Any Scapy/Npcap error falls back to `nmap -sn` as before | `scanner/discovery.py` |
+| 3 | "Run scan" waited for the whole scan in one HTTP request (minutes; the browser or a proxy can give up) | `POST /scan` starts the scan in the background and answers at once (`202`); `GET /scan/status` says running / done / failed. The top bar polls every 3 s and also notices a scan started from the CLI. Still one scan at a time (`409`) | `api/main.py`, `scanner/engine.py`, `dashboard/components/Topbar.tsx`, `dashboard/lib/api.ts` |
+| 4 | `.0` and `.255` of a range counted as in scope | Network and broadcast addresses are never "in scope" (a /31 or /32 still is) | `common/allowlist.py` |
+
+### B. CVE matching and tickets
+
+| # | Problem | Fix | Files |
+|---|---|---|---|
+| 1 | nmap's version ranges were read as one exact version: Samba "3.X - 4.X" as 3, PostgreSQL "8.3.0 - 8.3.7" as 8.3. 41 Samba CVEs were wrongly "confirmed" | A host version can be a range or wildcard. CVE covers all of it → confirmed; part of it → unconfirmed; none → not listed. The "other branch" rule uses the newest version in the range | `intel/match.py` |
+| 2 | distccd (port 3632) never got its CVE: nmap says "distccd v1" (a protocol version), and NVD files CVE-2004-2687 under Samba's CPE ("samba ≤ 2.18.3"), so no product lookup could find it | distccd is matched by name to CVE-2004-2687 (version unknown → unconfirmed); "v1" is not read as a version. Samba 3/4 still does not get it | `intel/match.py` |
+| 3 | The same CVE on 139 and 445 (one Samba) made two tickets | One ticket per host + program + CVE, listing all ports ("on netbios-ssn:139, netbios-ssn:445"). It closes only when every port is fixed. The same CVE in two different programs (Terrapin in OpenSSH and ProFTPD) stays two tickets | `soar/ticketing.py` |
+| 4 | A CVE on CISA KEV but with an unconfirmed version got no ticket (e.g. CVE-2020-1472, CVE-2021-40438) | It gets a ticket tagged "[KEV] [unconfirmed]" with "check the version on the host" | `soar/ticketing.py` |
+| 5 | A Nuclei hit and a matcher hit for the same CVE on the same port collided on the database's unique key; the second write failed silently | The second report is merged into the first row (a Nuclei hit makes it "version-confirmed" and adds its evidence) | `scanner/uplink.py` |
+| 6 | README said vsftpd CVE-2011-2523 has a KEV badge. It is not on CISA KEV | README corrected | `README.md` |
+| 7 | No warning when KEV/EPSS data is old | Settings → Engine status shows "Threat feeds out of date" after 7 days | `intel/cli.py`, `dashboard/app/settings/page.tsx` |
+
+### C. ML explanations and patch prioritization
+
+| # | Problem | Fix | Files |
+|---|---|---|---|
+| 1 | An unconfirmed CVE showed "Vulnerable version confirmed (-12)" | Yes/no features are worded by their value: "Vulnerable version NOT confirmed", "Not on CISA KEV", "No default credential on this service" … | `ml/features.py`, `ml/risk_score.py` |
+| 2 | The Patch Prioritization page recalculated every ranking on each visit (about 6.5 s on one host) | Kept until the data changes (new scan, admin edit) or 10 min pass | `soar/prioritization_store.py` |
+| 3 | "Lock default account on :21" was offered for anonymous FTP (there is no account to lock) | Not offered for anonymous/ftp logins; the login name comes from the default-credential ticket (no password is stored) | `soar/prioritization.py`, `soar/prioritization_store.py` |
+
+### D. Remediation, monitoring, workflow
+
+| # | Problem | Fix | Files |
+|---|---|---|---|
+| 1 | With `FORCE_DRY_RUN=true` the worker marked the fix "succeeded" (nothing ran) and a rollback was marked "rolled_back" | Status **failed** with "Not executed: FORCE_DRY_RUN kill switch is on", ticket back to **open**, notification. Rollback is refused while the kill switch is on (checked before the TOTP code is used) | `soar/worker.py`, `soar/remediation.py`, `soar/approval.py` |
+| 2 | A rogue device could never be marked authorized (no API or button) | `POST /assets/authorize` (admin, audit-logged) + **Authorize / Revoke** button on the Assets page | `api/main.py`, `dashboard/app/assets/page.tsx` |
+| 3 | A different machine on a known IP was not noticed | MAC change detection: "Device hardware changed" alert, "MAC changed" in Recent changes, and the device must be authorized again | `scanner/uplink.py`, migration 007, `dashboard/app/dashboard/page.tsx` |
+| 4 | SLA escalation ran only during a scan | The worker also runs it every 5 minutes | `soar/worker.py` |
+
+### E. Report, audit, API
+
+| # | Problem | Fix | Files |
+|---|---|---|---|
+| 1 | PDF: heading printed "ATT&CK;", no ports, no confidence, duplicates for 139/445, and nothing about prioritization or fixes | Findings grouped (Host, Ports, Version confirmed/unconfirmed columns, distinct counts); new sections: default credentials + TLS problems, patch prioritization (top 10, ours vs baseline, prediction accuracy), remediation history | `reports/pdf_report.py` |
+| 2 | Deleting the newest audit entries left a valid-looking chain | `audit/head.json` anchor (count + newest hash) and a comparison with the cloud copy in `/audit/verify` | `common/audit.py`, `api/main.py` |
+| 3 | Public `/health` showed scope, model and tool details to anyone on the LAN | `/health` = ok / authorized / cloud only. Details moved to `GET /status` (login needed); Settings and the top bar use it | `api/main.py`, dashboard |
+| 4 | `start.sh` cut the scope printout at 8 lines; `APScheduler` was installed but never used | `head -10`; APScheduler removed from `requirements.txt` | `start.sh`, `requirements.txt` |
+
+### Real data (the 18 Nov Metasploitable scan, run through the new code)
+
+| | Before v15 | After v15 |
+|---|---|---|
+| CVE rows / distinct CVEs | 482 / 410 | 735 / 539 |
+| Version-confirmed rows | 283 | 188 |
+| Samba (each of 139, 445): confirmed / unconfirmed | 41 / 30 | 1 / 194 |
+| PostgreSQL: confirmed / unconfirmed | 21 / 41 | 6 / 60 |
+| KEV CVEs found (distinct) | 4 | 5 (adds CVE-2017-7494 SambaCry, unconfirmed) |
+| distccd :3632 CVE-2004-2687 (EPSS 0.87) | not found | found (unconfirmed) |
+| Tickets / of which CVE tickets | 51 / 32 (8 duplicates) | 38 / 19 (no duplicates; 4 "[KEV] [unconfirmed]") |
+| "Lock default account on :21" (anonymous FTP) | offered | not offered |
+| Ranking: dangerous fixes in top 5, ours vs baseline | 4 vs 2 | 3 vs 1 (first dangerous fix: rank 1 vs 2) |
+| Prioritization page, second load | recalculated | from cache (0.1 s) |
+
+More CVEs are now listed, but almost all of the new ones are marked **unconfirmed**: nmap only
+says "Samba 3.X - 4.X", so every 3.x/4.x Samba CVE *may* apply. Before, 41 of them were wrongly
+shown as confirmed. Our ranking has one dangerous fix fewer in its top 5 because those false
+"confirmed" Samba CVEs no longer push Samba up, and the distcc remote-execution hole (now
+found, ranks 2 and 3) is not counted as "dangerous" by the test (it is not on KEV). It still
+beats the baseline. (Sandbox run without PyTorch: the expert formula with the trained model's
+feature averages.)
+
+### What you need to do
+
+1. Supabase SQL editor: run `supabase/migrations/007_v15_fixes.sql` (after 006).
+2. `.\run.bat update` (refreshes KEV/EPSS and the CVEs), then `.\run.bat test`.
+3. Restart (`.\run.bat stop`, `.\run.bat`), sign in, run ONE scan, then `docs/LAB_CHECKLIST.md`
+   rows 1.6–1.10, 3.4, 5.8, 8.5, 8.6.
+
+---
+
 ## v14 — Aligned with the final FYDP proposal + security fixes (20 Nov 2026)
 
 **In one line:** the project now matches the final proposal. Nuclei and NetExec are added, the

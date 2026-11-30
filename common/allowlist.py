@@ -39,7 +39,17 @@ def is_in_scope(addr: str) -> bool:
         except ValueError:
             continue
 
-    return any(ip in net for net in s["allowed_ranges"])
+    return any(_host_of(ip, net) for net in s["allowed_ranges"])
+
+
+def _host_of(ip, net) -> bool:
+    """ip is a usable host of net: the network and broadcast addresses of a
+    range (e.g. .0 and .255 of a /24) are not hosts and are never scanned."""
+    if ip.version != net.version or ip not in net:
+        return False
+    if net.prefixlen >= net.max_prefixlen - 1:      # /31, /32: every address is a host
+        return True
+    return ip != net.network_address and ip != net.broadcast_address
 
 
 def assert_in_scope(addr: str) -> None:

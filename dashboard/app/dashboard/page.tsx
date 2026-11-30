@@ -14,12 +14,14 @@ const CHANGE_LABEL: Record<string, string> = {
   port_opened: "port opened",
   port_closed: "port closed",
   version_changed: "version changed",
+  mac_changed: "MAC changed",
 };
 const CHANGE_TONE: Record<string, string> = {
   new_asset: "bg-high/20 text-high border border-high/40",
   port_opened: "bg-medium/20 text-medium border border-medium/40",
   port_closed: "bg-low/20 text-low border border-low/40",
   version_changed: "bg-info/20 text-info border border-info/40",
+  mac_changed: "bg-critical/20 text-critical border border-critical/40",
 };
 
 function gradeFromScore(s: number) {

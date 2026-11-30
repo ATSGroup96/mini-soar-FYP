@@ -162,6 +162,27 @@ one finding format, ML mapping for findings without a CVE, live Topology, API lo
 paged selects (fixed the Topology 500s), rogue flag before scoring. Migration: supabase/migrations/006_proposal_alignment.sql.
 Tests: 485 pass, 1 skip. Method + formulas: docs/PATCH_PRIORITIZATION.md. Not run here: real nuclei/nxc, PowerShell, Next build.
 
+## v15 (2026-11-30): fixes from the module-by-module test
+Scan: DEFAULT_PORTS = 50 ports (test keeps it in step with every later check), Scapy ARP also on Windows native
+(iface from conf.route), POST /scan = background job (202) + GET /scan/status, top bar polls; .0/.255 not in scope.
+Intel: nmap version ranges/wildcards ("3.X - 4.X", "8.3.0 - 8.3.7") -> overlap = confirmed / unconfirmed / excluded;
+distccd matched by name to CVE-2004-2687 (NVD files it under samba:samba); KEV/EPSS stale flag (>7 days).
+Tickets: one per host + program + CVE (ports listed), closes when all ports gone; KEV-listed unconfirmed CVE gets
+"[KEV] [unconfirmed]" ticket; worker runs SLA escalation every 5 min. Uplink: same CVE from Nuclei + matcher on one
+service merged (unique key). ML reasons worded by value ("Vulnerable version NOT confirmed"). Prioritization overview
+cached by data fingerprint (10 min); no "lock account" for anonymous FTP (username from the cred ticket title).
+Kill switch: worker row -> failed "Not executed", ticket reopened, rollback refused. POST /assets/authorize (admin)
++ Assets button; MAC change -> alert, asset_changes 'mac_changed' (migration 007), authorization withdrawn.
+Audit: audit/head.json anchor + cloud comparison detect tail truncation. /health minimal, GET /status (login).
+PDF: grouped findings (host/ports/version), default creds + TLS, prioritization (ours vs baseline, accuracy),
+remediation history, "ATT&CK" heading fixed. Tests: 511 pass, 1 skip. tsc --noEmit on the PC: 0 errors.
+Real 18 Nov data: 482 -> 735 CVE rows (new ones almost all unconfirmed Samba), confirmed 283 -> 188, tickets 51 -> 38.
+
+## TODO (v15)
+1. Supabase: run migration 007 (after 006). `run.bat update`, `run.bat test`, restart, ONE scan.
+2. docs/LAB_CHECKLIST.md rows 1.6-1.10, 3.4, 5.8, 8.5, 8.6 (v15 checks), then the older rows.
+3. `git rm -r --cached audit` (audit/ is in .gitignore but still tracked) and commit v15.
+
 ## TODO (v14)
 1. Run migration 006 in Supabase, `run.bat update` (downloads Nuclei + NetExec), sign in again, `run.bat test`.
 2. ONE clean scan of meta; check NetExec (SMBv1 / signing on 445) and Nuclei findings on the Vulnerabilities page.

@@ -49,7 +49,9 @@ A working default password counts as one finding of risk 65.
 default account, and vendor-patch each very bad CVE. Each one is applied to a copy of the
 model. Fixes are ranked by how much the **network total CRS** drops, biggest drop first.
 Fixes that do not lower the total are left out. Port 22 is never offered, because the engine
-manages hosts over SSH.
+manages hosts over SSH. "Lock the account" is not offered for anonymous FTP, which has no
+account to lock (blocking the port is). The ranking is kept until the data changes (a scan, an
+admin edit of importance or dependencies) or 10 minutes pass, so the page opens quickly.
 
 **Step 6 — Fix Impact Preview.** For one fix (or several together) the preview shows:
 - host CRS and grade, before → after

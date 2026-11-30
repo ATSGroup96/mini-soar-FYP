@@ -101,6 +101,11 @@ def _check_admin_totp(admin_profile: dict, totp_code: str, what: str, ref: str,
 
 def rollback_with_totp(remediation_id: str, admin_profile: dict, totp_code: str) -> dict:
     """Admin-triggered undo of an executed remediation (needs TOTP too)."""
+    from common.config import get_settings
+    if get_settings().force_dry_run:
+        # checked first, so the admin's TOTP code is not used up for nothing
+        raise RuntimeError("FORCE_DRY_RUN is on (kill switch in .env): nothing can be "
+                           "rolled back until it is switched off.")
     _check_admin_totp(admin_profile, totp_code, "rollback", remediation_id)
     client = get_service_client()
     if not client:

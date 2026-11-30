@@ -83,6 +83,11 @@ def _clear_caches() -> None:
         risk_score._load.cache_clear()
     except Exception:
         pass
+    try:
+        from soar import prioritization_store
+        prioritization_store.clear_cache()
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse=True)

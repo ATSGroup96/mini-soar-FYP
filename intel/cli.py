@@ -32,6 +32,31 @@ def intel_status() -> dict:
                             conn.execute("select feed,last_sync from meta").fetchall()}
     finally:
         conn.close()
+    out["stale_feeds"] = stale_feeds(out["last_sync"])
+    out["stale"] = bool(out["stale_feeds"])
+    out["stale_after_days"] = STALE_DAYS
+    return out
+
+
+# KEV and EPSS change every day; older than this and the dashboard warns.
+STALE_DAYS = 7
+
+
+def stale_feeds(last_sync: dict, now=None, days: int = STALE_DAYS) -> list[str]:
+    """KEV / EPSS feeds never synced or last synced more than `days` ago."""
+    import datetime as dt
+    now = now or dt.datetime.now(dt.timezone.utc)
+    out = []
+    for feed in ("kev", "epss"):
+        raw = last_sync.get(feed)
+        try:
+            t = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=dt.timezone.utc)
+            if (now - t).days >= days:
+                out.append(feed)
+        except (TypeError, ValueError):
+            out.append(feed)          # never synced / unreadable
     return out
 
 

@@ -1,27 +1,69 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, RefreshCw, Wifi, WifiOff } from "lucide-react";
 import { api } from "@/lib/api";
 
+type Scan = {
+  state?: "idle" | "running" | "done" | "failed";
+  meta?: { host_count?: number };
+  uplink?: { rogue?: number };
+  error?: string;
+  by?: string;
+};
+
+// A scan runs in the background on the engine (POST /scan returns at once);
+// the top bar polls GET /scan/status every 3 s until it is finished.
 export default function Topbar({ title }: { title: string }) {
   const [scanning, setScanning] = useState(false);
   const [health, setHealth] = useState<{ authorized?: boolean; scope?: string[]; cloud?: boolean } | null>(null);
   const [msg, setMsg] = useState("");
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  function stopPolling() {
+    if (timer.current) clearInterval(timer.current);
+    timer.current = null;
+  }
+
+  function show(s: Scan) {
+    if (s.state === "running") {
+      setScanning(true);
+      setMsg(s.by === "cli" ? "A scan started from the command line is running…" : "Scanning authorized scope…");
+      return false;
+    }
+    setScanning(false);
+    if (s.state === "done") setMsg(`Scan complete: ${s.meta?.host_count ?? 0} hosts, ${s.uplink?.rogue ?? 0} rogue.`);
+    if (s.state === "failed") setMsg(`Scan failed: ${s.error ?? "unknown error"}`);
+    return true;
+  }
+
+  function poll() {
+    stopPolling();
+    timer.current = setInterval(async () => {
+      try {
+        if (show(await api.scanStatus())) stopPolling();
+      } catch {
+        /* API briefly unreachable: keep polling */
+      }
+    }, 3000);
+  }
 
   useEffect(() => {
-    api.health().then(setHealth).catch(() => setHealth(null));
+    api.status().then(setHealth).catch(() => api.health().then(setHealth).catch(() => setHealth(null)));
+    // a scan may already be running (started on another page or from the CLI)
+    api.scanStatus().then((s: Scan) => { if (s.state === "running") { show(s); poll(); } }).catch(() => {});
+    return stopPolling;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function runScan() {
     setScanning(true);
-    setMsg("Scanning authorized scope…");
+    setMsg("Starting scan…");
     try {
-      const r = await api.runScan();
-      setMsg(`Scan complete: ${r.meta?.host_count ?? 0} hosts, ${r.uplink?.rogue ?? 0} rogue.`);
+      const s = await api.runScan();
+      if (!show(s)) poll();
     } catch (e: any) {
-      setMsg(`Scan failed: ${e.message}`);
-    } finally {
       setScanning(false);
+      setMsg(`Scan failed: ${e.message}`);
     }
   }
 

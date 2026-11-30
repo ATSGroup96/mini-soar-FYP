@@ -33,6 +33,11 @@ DEFAULTS = {
 }
 
 
+# unique keys from supabase/schema.sql that the engine can run into
+UNIQUE = {"vulnerabilities": [("asset_id", "cve_id", "service_id")],
+          "services": [("asset_id", "port", "protocol")]}
+
+
 class _Result:
     def __init__(self, data):
         self.data = data
@@ -133,6 +138,13 @@ class _Query:
         if self._op == "insert":
             payloads = self._payload if isinstance(self._payload, list) else [self._payload]
             new = [self._new_row(p) for p in payloads]
+            for n in new:
+                for keys in UNIQUE.get(self._table, []):
+                    # like Postgres: a NULL in a unique key never conflicts
+                    if all(n.get(k) is not None for k in keys) and any(
+                            all(r.get(k) == n.get(k) for k in keys) for r in rows):
+                        raise RuntimeError(f"duplicate key value violates unique constraint "
+                                           f"{self._table}{keys}")
             rows.extend(new)
             return _Result(copy.deepcopy(new))
 

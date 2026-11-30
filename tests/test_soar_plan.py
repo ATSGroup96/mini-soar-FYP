@@ -208,8 +208,10 @@ def test_force_dry_run_is_a_kill_switch(monkeypatch, set_env, audit_actions):
                         lambda *a, **k: pytest.fail("kill-switch on: nothing may run"))
     p = remediation.build_plan("block_port", META, {"port": 23})
     assert "not executed" in remediation.apply(p, approved=True, totp_verified=True)
-    assert "not executed" in remediation.rollback(p)
+    with pytest.raises(RemediationError, match="rollback not executed"):
+        remediation.rollback(p)
     assert "remediation.blocked_force_dryrun" in audit_actions()
+    assert "remediation.rollback_blocked_force_dryrun" in audit_actions()
 
 
 def test_apply_and_rollback_run_the_planned_commands(monkeypatch, audit_actions):

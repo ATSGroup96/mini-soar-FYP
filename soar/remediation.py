@@ -339,8 +339,12 @@ def rollback(plan: Plan) -> str:
     """Undo a previously applied plan."""
     assert_in_scope(plan.target_ip)
     if get_settings().force_dry_run:
-        return "FORCE_DRY_RUN is on — rollback not executed.\n" + "\n".join(
-            f"  $ {c}" for c in plan.rollback_cmds)
+        # raise (not return a preview): a caller must never mark the row
+        # "rolled_back" when nothing was undone on the host
+        log_event("engine", "remediation.rollback_blocked_force_dryrun", plan.target_ip,
+                  {"action": plan.action_type})
+        raise RemediationError("FORCE_DRY_RUN is on (kill switch in .env): rollback not executed. "
+                               "Planned commands:\n" + "\n".join(f"  $ {c}" for c in plan.rollback_cmds))
     log_event("admin", "remediation.rollback", plan.target_ip,
               {"action": plan.action_type, "cmds": plan.rollback_cmds})
     slog.send(f"ROLLING BACK: {plan.description}", slog.ALERT)

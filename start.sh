@@ -69,7 +69,7 @@ curl -sf http://localhost:8000/health >/dev/null && ok "API healthy" || bad "API
 if [ -n "$TARGET" ]; then
   ping -c1 -W2 "${TARGET%%/*}" >/dev/null 2>&1 && ok "target $TARGET reachable" || bad "target $TARGET not reachable (is the VM on?)"
 fi
-docker compose run --rm scanner show-scope 2>/dev/null | head -8
+docker compose run --rm scanner show-scope 2>/dev/null | head -10
 
 if [ "${1:-}" = "update" ]; then
   echo "-- syncing CVEs for the software found in the lab"

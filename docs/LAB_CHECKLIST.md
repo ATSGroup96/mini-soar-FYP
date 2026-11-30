@@ -26,6 +26,11 @@ Lab used here: engine PC `192.168.56.1`, Metasploitable 2 `192.168.56.101`.
 | 1.3b | Vulnerabilities page, filter port 22 / 23 / 512 | port 22 shows OpenSSH CVEs (e.g. CVE-2023-48795); ports 23 and 512 show **no** CVEs | |
 | 1.4 | TLS Certs page | certificates of port 25 / 5432 shown (expired, self-signed) | |
 | 1.5 | `.\run.bat scan 8.8.8.8` | nothing scanned ("0 hosts"); `scope.reject` in the Audit page | |
+| 1.6 | Dashboard → **Run scan** (v15) | the button says "Scanning…" at once and the page stays usable; after a few minutes "Scan complete: N hosts". A second click during the scan is refused ("already running") | |
+| 1.7 | `logs\api.log` after 1.6 (Windows native) | no Scapy error; the host still has its MAC (ARP via Scapy on the VirtualBox adapter, or nmap) | |
+| 1.8 | Assets → **Authorize** on the Metasploitable row (admin) | badge "authorized"; next scan: rogue count 0; Audit shows `asset.authorize` | |
+| 1.9 | Vulnerabilities, Samba (139/445) | most Samba CVEs show **unconfirmed** (nmap only says "3.X - 4.X"); Tickets: one ticket per CVE listing "139, 445", not two | |
+| 1.10 | Settings → Engine status | if KEV/EPSS were last synced more than 7 days ago, a yellow "Threat feeds out of date" line (`.\run.bat update` clears it) | |
 
 ## 2. Failed scan safety (the 13 Nov problem)
 
@@ -42,6 +47,7 @@ Lab used here: engine PC `192.168.56.1`, Metasploitable 2 `192.168.56.101`.
 | 3.1 | On Metasploitable: `sudo nc -l -p 4444 &` then scan | notification "New open port"; Overview → Recent changes shows "port opened 4444" | |
 | 3.2 | Stop it (`sudo pkill nc`), scan | "port closed 4444" | |
 | 3.3 | Overview → Risk trend | one point per scan | |
+| 3.4 | (needs migration 007) Authorize the VM (1.8). Power it off, VirtualBox → Settings → Network → Advanced → click the refresh icon next to MAC Address, start it, scan | notification "Device hardware changed"; Recent changes "MAC changed"; the device is rogue again (authorization withdrawn). If DHCP gave the VM a new IP, it shows as a new device instead: then put the old MAC back | |
 
 ## 4. CVE watchlist
 
@@ -62,7 +68,7 @@ Lab used here: engine PC `192.168.56.1`, Metasploitable 2 `192.168.56.101`.
 | 5.5 | Approve with the right code | status succeeded, "verified fixed"; `telnet 192.168.56.101` no longer connects; ticket resolved | |
 | 5.6 | Rollback with a code | telnet works again; ticket back to in progress | |
 | 5.7 | Try to fix port 22 (Tickets → custom action block_port 22) | refused: "would cut the engine's SSH access" | |
-| 5.8 | Set `FORCE_DRY_RUN=true`, restart, approve a fix | "FORCE_DRY_RUN is on — not executed"; host unchanged. Set it back to false | |
+| 5.8 | Set `FORCE_DRY_RUN=true`, restart, approve a fix | status **failed**, output starts "Not executed: FORCE_DRY_RUN kill switch is on"; ticket back to **open**; host unchanged; Rollback is refused. Set it back to false | |
 
 ## 6. Patch prioritization, Fix Impact Preview, live topology
 
@@ -110,7 +116,8 @@ Lab used here: engine PC `192.168.56.1`, Metasploitable 2 `192.168.56.101`.
 | 8.2 | Stop the engine, change one letter in `audit\audit_chain.jsonl`, start, open Audit | "Tampering detected" with the entry number. Undo the change | |
 | 8.3 | Open a file in `data\offline_results\` in Notepad | unreadable (encrypted) | |
 | 8.4 | `.venv\Scripts\python -m scanner.cli verify-bundles` | "N of N verified" | |
-| 8.5 | Reports → download PDF | grade, assets table, findings, MITRE ATT&CK table with several techniques | |
+| 8.5 | Reports → download PDF | grade, assets table, findings with Host/Ports/Version columns, default credentials + TLS, patch prioritization (ours vs baseline + accuracy), remediation history, MITRE ATT&CK table (heading shows "ATT&CK", not "ATT&CK;") | |
+| 8.6 | Stop the engine, delete the LAST line of `audit\audit_chain.jsonl`, start, open Audit (v15) | "Entries missing at the end" (head anchor). Undo by restoring the line | |
 
 ## 9. Push notifications (optional)
 

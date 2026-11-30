@@ -363,6 +363,8 @@ def host_crs(state: dict, ip) -> float:
 
 
 # ---- 5. candidate fixes and their ranking ---------------------------------------------
+NOT_ACCOUNTS = {"anonymous", "ftp", ""}     # logins that are not a lockable user account
+
 def candidate_fixes(hosts: list[dict]) -> list[dict]:
     """Every fix that can be tried: block each risky port, lock each default
     account (playbooks), and vendor-patch each very bad CVE (manual)."""
@@ -370,6 +372,9 @@ def candidate_fixes(hosts: list[dict]) -> list[dict]:
     out, seen = [], set()
     for h in hosts:
         ip = norm_ip(h.get("ip"))
+        users: dict = {}
+        for dc in h.get("default_creds", []) or []:
+            users.setdefault(dc.get("port"), set()).add((dc.get("username") or "").lower())
         for c in build_components(h):
             if c["kind"] != "service":
                 continue
@@ -379,7 +384,9 @@ def candidate_fixes(hosts: list[dict]) -> list[dict]:
                 out.append({"ip": ip, "executable": True,
                             "fix": {"type": "block_port", "params": {"port": c["port"]}},
                             "label": f"Block port {c['port']} ({c['service'] or 'service'})"})
-            if c["default_cred"]:
+            # anonymous FTP is a server setting, not an account that can be locked
+            lockable = users.get(c["port"], {"?"}) - NOT_ACCOUNTS
+            if c["default_cred"] and lockable:
                 out.append({"ip": ip, "executable": True,
                             "fix": {"type": "disable_account", "params": {"port": c["port"]}},
                             "label": f"Lock default account on :{c['port']}"})

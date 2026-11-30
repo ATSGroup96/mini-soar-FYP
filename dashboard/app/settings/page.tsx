@@ -9,12 +9,12 @@ import { enablePush } from "@/lib/push";
 import { Empty } from "@/lib/ui";
 import { QrCode, Bell, Network, Activity } from "lucide-react";
 
-// What the scores and CVE matches rest on right now (from the API /health).
+// What the scores and CVE matches rest on right now (from the API /status).
 function EngineCard() {
   const [h, setH] = useState<any>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
-    api.health().then(setH).catch((e: any) => setErr(e.message));
+    api.status().then(setH).catch((e: any) => setErr(e.message));
   }, []);
   const ok = "text-low";
   const warn = "text-high";
@@ -37,6 +37,13 @@ function EngineCard() {
             </span>
             {!(h.intel?.cves && h.intel?.kev && h.intel?.epss) && <span className="text-muted"> (run.bat update downloads them)</span>}
           </li>
+          {h.intel?.stale && (
+            <li className={warn}>
+              Threat feeds out of date: {(h.intel.stale_feeds || []).map((f: string) => f.toUpperCase()).join(" + ")}
+              {" "}not synced in the last {h.intel.stale_after_days ?? 7} days (KEV last {fmtDay(h.intel.last_sync?.kev)},
+              EPSS last {fmtDay(h.intel.last_sync?.epss)}). Run <code>run.bat update</code> so exploit data is current.
+            </li>
+          )}
           <li>
             Scan tools:{" "}
             <span className={h.tools?.nuclei ? ok : warn}>Nuclei {h.tools?.nuclei ? "ready" : "not installed"}</span>
@@ -57,6 +64,10 @@ function EngineCard() {
       )}
     </div>
   );
+}
+
+function fmtDay(iso?: string) {
+  return iso ? new Date(iso).toLocaleDateString() : "never";
 }
 
 function ScopeCard() {

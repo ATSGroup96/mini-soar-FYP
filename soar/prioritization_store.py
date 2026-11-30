@@ -14,6 +14,11 @@ ranking still works with defaults and the rest of Mini-SOAR is not affected.
 from __future__ import annotations
 
 import copy
+import hashlib
+import re
+import json
+import threading
+import time
 from datetime import datetime, timezone
 
 from common.audit import log_event
@@ -50,6 +55,7 @@ def load_hosts(client) -> list[dict]:
     vuln_by_asset: dict = {}
     for v in vulns:
         vuln_by_asset.setdefault(v["asset_id"], []).append(v)
+    users = _default_cred_users(client)
 
     hosts = []
     for a in assets:
@@ -79,8 +85,32 @@ def load_hosts(client) -> list[dict]:
             "services": [{"port": s["port"], "service_name": s.get("service_name"),
                           "has_default_cred": s.get("has_default_cred")} for s in svc],
             "vulnerabilities": vlist,
+            # which login was accepted (no password is ever stored); decides whether
+            # "lock the account" is a possible fix (anonymous FTP has no account)
+            "default_creds": [{"port": port, "username": u}
+                              for (ip, port), names in users.items()
+                              if ip == P.norm_ip(a["ip"]) for u in sorted(names)],
         })
     return hosts
+
+
+_CRED_TITLE = re.compile(r"^Default credential '([^']*)' on [^:]*:(\d+) \(([^)]+)\)$")
+
+
+def _default_cred_users(client) -> dict:
+    """{(ip, port): {usernames}} from the open default-credential tickets."""
+    out: dict = {}
+    try:
+        rows = fetch_all(client, "tickets", columns="title,status")
+    except Exception:
+        return out
+    for t in rows:
+        if t.get("status") in ("resolved", "rejected"):
+            continue
+        m = _CRED_TITLE.match(t.get("title") or "")
+        if m:
+            out.setdefault((P.norm_ip(m.group(3)), int(m.group(2))), set()).add(m.group(1).lower())
+    return out
 
 
 def load_context(client, hosts: list[dict] | None = None) -> dict:
@@ -135,15 +165,49 @@ def _model(client) -> tuple[list[dict], dict]:
 
 
 # ---- what the dashboard shows ---------------------------------------------------------
+# Ranking every candidate fix re-runs the risk model for each one (seconds on a
+# real network). The result depends only on the hosts, importance and manual
+# dependencies, so it is kept until any of them changes (a scan, an admin edit)
+# or CACHE_TTL passes.
+CACHE_TTL = 600
+_cache_lock = threading.Lock()
+_cache: dict = {}
+
+
+def fingerprint(hosts, imp, manual) -> str:
+    blob = json.dumps([hosts, imp, manual], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def _rankings(hosts, imp, manual) -> dict:
+    fp = fingerprint(hosts, imp, manual)
+    with _cache_lock:
+        hit = _cache.get("v")
+        if hit and hit["fp"] == fp and time.time() - hit["at"] < CACHE_TTL:
+            return dict(hit["data"], cached=True)
+    ours_state = P.risk_state(hosts, imp, manual, "improved")
+    base_state = P.risk_state(hosts, imp, manual, "baseline")
+    cands = bounded_candidates(hosts)
+    data = {
+        "ours_state": ours_state, "base_state": base_state,
+        "ours": P.rank_fixes(hosts, imp, manual, "improved", candidates=cands),
+        "base": P.rank_fixes(hosts, imp, manual, "baseline", candidates=cands),
+    }
+    with _cache_lock:
+        _cache["v"] = {"fp": fp, "at": time.time(), "data": data}
+    return dict(data, cached=False)
+
+
 def overview(client) -> dict:
     hosts, ctx = _model(client)
     imp, manual = ctx["importance"], ctx["manual"]
-    ours_state = P.risk_state(hosts, imp, manual, "improved")
-    base_state = P.risk_state(hosts, imp, manual, "baseline")
-
-    cands = bounded_candidates(hosts)
-    ours = P.rank_fixes(hosts, imp, manual, "improved", candidates=cands)
-    base = P.rank_fixes(hosts, imp, manual, "baseline", candidates=cands)
+    r = _rankings(hosts, imp, manual)
+    ours_state, base_state, ours, base = r["ours_state"], r["base_state"], r["ours"], r["base"]
 
     checks = recent_checks(client)
     return {
@@ -156,6 +220,7 @@ def overview(client) -> dict:
         "comparison": P.compare(ours, base),
         "accuracy": P.accuracy([c["result"] for c in checks]),
         "recent_checks": checks[:10],
+        "cached": r["cached"],
     }
 
 

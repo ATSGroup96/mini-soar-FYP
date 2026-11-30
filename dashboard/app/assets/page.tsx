@@ -11,6 +11,20 @@ export default function AssetsPage() {
   const [ready, setReady] = useState<Record<string, any>>({});
   const [critMsg, setCritMsg] = useState("");
   const [crit, setCrit] = useState<Record<string, string>>({});
+  const [authz, setAuthz] = useState<Record<string, boolean>>({});
+
+  // rogue-device workflow: an admin approves a device (or withdraws approval)
+  async function authorize(ip: string, yes: boolean) {
+    setCritMsg("");
+    try {
+      await api.authorizeAsset(ip, yes);
+      setAuthz((m) => ({ ...m, [ip]: yes }));
+      setCritMsg(yes ? `${ip} is now an authorized device (no longer rogue).`
+                     : `${ip} is no longer authorized and shows as rogue.`);
+    } catch (e: any) {
+      setCritMsg(e.message);
+    }
+  }
 
   // patch prioritization: the admin's importance weight for this asset (admin only)
   async function setImportance(ip: string, level: string) {
@@ -59,13 +73,26 @@ export default function AssetsPage() {
                   <td className="td"><GradeBadge grade={a.risk_grade} /></td>
                   <td className="td"><RiskBar score={a.risk_score} /></td>
                   <td className="td">
-                    {a.is_rogue ? (
-                      <span className="badge bg-critical/20 text-critical border border-critical/40">rogue</span>
-                    ) : a.is_authorized ? (
-                      <span className="badge bg-low/20 text-low border border-low/40">authorized</span>
-                    ) : (
-                      <span className="badge bg-panel2 text-muted border border-edge">known</span>
-                    )}
+                    {(() => {
+                      const ip = String(a.ip).split("/")[0];
+                      const ok = authz[ip] ?? !!a.is_authorized;
+                      const rogue = authz[ip] !== undefined ? !authz[ip] : a.is_rogue;
+                      return (
+                        <div className="flex items-center gap-2">
+                          {rogue ? (
+                            <span className="badge bg-critical/20 text-critical border border-critical/40">rogue</span>
+                          ) : ok ? (
+                            <span className="badge bg-low/20 text-low border border-low/40">authorized</span>
+                          ) : (
+                            <span className="badge bg-panel2 text-muted border border-edge">known</span>
+                          )}
+                          <button className="btn text-xs" onClick={() => authorize(ip, !ok)}
+                            title="Admin only. Approving a device stops the rogue alert; a MAC change revokes it again.">
+                            {ok ? "Revoke" : "Authorize"}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="td text-xs">
                     {(() => {

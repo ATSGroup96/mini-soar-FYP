@@ -49,10 +49,17 @@ def ticket(supa, start="Clear-text"):
 # ---- health / scope ----------------------------------------------------------
 def test_health_offline(api):
     r = api.get("/health").json()
-    assert r["ok"] is True and r["cloud"] is False and r["authorized"] is True
+    assert r == {"ok": True, "cloud": False, "authorized": True}   # public: nothing more
+
+
+def test_status_needs_login_and_has_engine_details(api, supa, viewer):
+    assert api.get("/status").status_code == 401
+    r = api.get("/status", headers=viewer["h"]).json()
     assert r["scope"] == ["192.168.56.0/24", "127.0.0.1/32"]
     assert r["model"]["engine"] == "formula" and r["model"]["trained"] is False
     assert r["intel"]["cves"] == 0 and r["push"]["configured"] is False
+    assert r["intel"]["stale"] is True and set(r["intel"]["stale_feeds"]) == {"kev", "epss"}
+    assert r["scan"]["state"] in ("idle", "done", "failed")
 
 
 def test_health_reports_cloud(api, supa):
@@ -93,27 +100,65 @@ def test_set_scope_admin_2fa_and_validation(api, supa, admin, set_env, audit_act
 
 
 # ---- scan --------------------------------------------------------------------
-def test_scan_endpoint_runs_engine(api, analyst, monkeypatch):
-    seen = {}
+def wait_scan(api, h, timeout=5.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        s = api.get("/scan/status", headers=h).json()
+        if s["state"] != "running":
+            return s
+        time.sleep(0.02)
+    raise AssertionError("scan did not finish")
+
+
+def test_scan_endpoint_runs_engine_in_background(api, analyst, monkeypatch):
+    import threading
+    seen, gate = {}, threading.Event()
 
     def fake(targets=None, full_ports=False):
         seen.update(targets=targets, full_ports=full_ports)
+        gate.wait(5)
         return {"meta": {"host_count": 1}, "uplink": {"mode": "offline"}, "hosts": []}
     monkeypatch.setattr(engine, "run_scan", fake)
     r = api.post("/scan", headers=analyst["h"], json={"targets": [META_IP], "full_ports": True})
-    assert r.status_code == 200 and r.json()["meta"]["host_count"] == 1
+    assert r.status_code == 202 and r.json()["state"] == "running"      # returns at once
+    assert api.get("/scan/status", headers=analyst["h"]).json()["state"] == "running"
+    # a second scan while the first runs is refused
+    assert api.post("/scan", headers=analyst["h"], json={}).status_code == 409
+    gate.set()
+    s = wait_scan(api, analyst["h"])
+    assert s["state"] == "done" and s["meta"]["host_count"] == 1 and s["finished_at"]
     assert seen == {"targets": [META_IP], "full_ports": True}
 
 
-def test_scan_busy_gives_409_and_errors_give_400(api, analyst, monkeypatch):
+def test_scan_wait_flag_blocks_until_done(api, analyst, monkeypatch):
+    monkeypatch.setattr(engine, "run_scan", lambda **k: {"meta": {"host_count": 2}, "uplink": {}})
+    r = api.post("/scan", headers=analyst["h"], json={"wait": True})
+    assert r.status_code == 202 and r.json()["state"] == "done" and r.json()["meta"]["host_count"] == 2
+
+
+def test_scan_busy_and_errors(api, analyst, monkeypatch, set_env):
     def busy(**k):
         raise engine.ScanBusy("A scan is already running.")
     monkeypatch.setattr(engine, "run_scan", busy)
-    assert api.post("/scan", headers=analyst["h"], json={}).status_code == 409
+    r = api.post("/scan", headers=analyst["h"], json={"wait": True}).json()
+    assert r["state"] == "failed" and r["busy"] is True
 
-    def refused(**k):
-        raise RuntimeError("Refusing to run: AUTHORIZED_LAB_ONLY is not 'true'")
-    monkeypatch.setattr(engine, "run_scan", refused)
+    monkeypatch.setattr(engine, "scan_running", lambda: True)      # CLI scan holds the lock
+    assert api.post("/scan", headers=analyst["h"], json={}).status_code == 409
+    assert api.get("/scan/status", headers=analyst["h"]).json()["state"] == "running"
+    monkeypatch.setattr(engine, "scan_running", lambda: False)
+
+    def boom(**k):
+        raise RuntimeError("nmap crashed")
+    monkeypatch.setattr(engine, "run_scan", boom)
+    r = api.post("/scan", headers=analyst["h"], json={"wait": True}).json()
+    assert r["state"] == "failed" and "nmap crashed" in r["error"]
+
+    # refused before any thread starts
+    r = api.post("/scan", headers=analyst["h"], json={"targets": ["8.8.8.8"]})
+    assert r.status_code == 400 and "authorized scope" in r.text
+    set_env(AUTHORIZED_LAB_ONLY="false")
     r = api.post("/scan", headers=analyst["h"], json={})
     assert r.status_code == 400 and "Refusing to run" in r.text
 

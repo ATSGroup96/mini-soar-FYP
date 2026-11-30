@@ -52,8 +52,12 @@ export type Fix = { type: string; params?: Record<string, unknown>; [k: string]:
 
 export const api = {
   health: () => call("/health"),
+  status: () => call("/status"),
+  scanStatus: () => call("/scan/status"),
   getScope: () => call("/scope"),
   checkTarget: (ip: string) => call(`/targets/${encodeURIComponent(ip)}/check`),
+  authorizeAsset: (ip: string, authorized = true, note = "") =>
+    post("/assets/authorize", { ip, authorized, note }),
   setScope: (payload: {
     totp_code: string; allowed_ranges: string[];
     deny_hosts: string[]; authorized: boolean; authorization_note: string;

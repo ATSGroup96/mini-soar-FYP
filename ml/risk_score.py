@@ -22,8 +22,8 @@ from functools import lru_cache
 
 import numpy as np
 
-from .features import (FEATURE_NAMES, FEATURE_EXPLANATION, WATCHLIST_REASON,
-                       vuln_to_features)
+from .features import (FEATURE_NAMES, FEATURE_EXPLANATION, WATCHLIST_REASON,  # noqa: F401
+                       explain, vuln_to_features)
 from .model import MODEL_PATH, META_PATH, _HAVE_TORCH
 
 
@@ -98,7 +98,7 @@ def score_vector(vec: list[float]) -> tuple[float, list[dict]]:
             contribs.append({
                 "feature": name,
                 "contribution": round(delta, 1),
-                "why": FEATURE_EXPLANATION.get(name, name),
+                "why": explain(name, float(v[0, i])),
             })
     contribs.sort(key=lambda c: abs(c["contribution"]), reverse=True)
     return round(max(0.0, min(100.0, full)), 1), contribs[:5]

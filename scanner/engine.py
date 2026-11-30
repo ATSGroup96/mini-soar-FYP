@@ -94,6 +94,16 @@ class ScanBusy(RuntimeError):
     """Another scan is already running (only one at a time)."""
 
 
+def scan_running() -> bool:
+    """True while some process holds the scan lock (API thread or CLI)."""
+    from common.filelock import file_lock, LockBusy
+    try:
+        with file_lock("./data/.scan.lock", blocking=False):
+            return False
+    except LockBusy:
+        return True
+
+
 def run_scan(targets: list[str] | None = None, full_ports: bool = False) -> dict:
     """Run one full scan; refuses to start while another scan is running."""
     assert_authorized_to_run()  # fail closed before anything happens
