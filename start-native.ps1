@@ -208,12 +208,19 @@ $env:PYTHONUNBUFFERED = "1"
 # --- scan tools: Nuclei + NetExec (optional; the scan works without them) --------
 $ToolDir = Join-Path $Root "tools"
 function Get-GithubAsset($repo, $pattern, $dest) {
-  # newest release of github.com/<repo>: download the first asset whose name matches
+  # newest release of github.com/<repo> that HAS a file matching $pattern
+  # (the very latest release does not always carry a Windows build)
   try {
-    $rel = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "mini-soar" } `
-             "https://api.github.com/repos/$repo/releases/latest"
-    $asset = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
-    if (-not $asset) { Warn "$repo : no release file matching '$pattern'"; return $false }
+    $rels = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "mini-soar" } `
+              "https://api.github.com/repos/$repo/releases?per_page=15"
+    $asset = $null; $tag = ""
+    foreach ($rel in $rels) {
+      if ($rel.draft) { continue }
+      $asset = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+      if ($asset) { $tag = $rel.tag_name; break }
+    }
+    if (-not $asset) { Warn "$repo : no recent release has a file matching '$pattern'"; return $false }
+    Write-Host "   $repo $tag : $($asset.name)"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     $file = Join-Path $env:TEMP $asset.name
     Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $file
@@ -222,6 +229,25 @@ function Get-GithubAsset($repo, $pattern, $dest) {
     Remove-Item $file -Force -ErrorAction SilentlyContinue
     return $true
   } catch { Warn "$repo download failed: $($_.Exception.Message)"; return $false }
+}
+function Install-NetExecPip($dest) {
+  # no Windows build in the recent releases: install NetExec from source into its
+  # own environment (tools\netexec\venv), separate from the engine's .venv.
+  # NetExec pulls some of its packages from git, so git must be installed.
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Warn "NetExec from source needs git (https://git-scm.com/download/win). Install git and run .\run.bat update again."
+    return $false
+  }
+  $venv = Join-Path $dest "venv"
+  Write-Host "-- installing NetExec from source into tools\netexec\venv (a few minutes)"
+  try {
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    & $Py -m venv $venv | Out-Host
+    $vpy = Join-Path $venv "Scripts\python.exe"
+    & $vpy -m pip install --quiet --upgrade pip | Out-Host
+    & $vpy -m pip install --quiet "git+https://github.com/Pennyw0rth/NetExec" | Out-Host
+    return ($LASTEXITCODE -eq 0)
+  } catch { Warn "NetExec install failed: $($_.Exception.Message)"; return $false }
 }
 function Find-Tool($envName, $names, $folder) {
   $envs = Read-DotEnv
@@ -246,9 +272,29 @@ if (-not $nucleiExe -and $Command -eq "update") {
 }
 if ($nucleiExe) {
   $env:NUCLEI_PATH = $nucleiExe
+  # templates live in the project (tools\nuclei-templates). No -duc here:
+  # -duc (disable update check) also stops Nuclei from downloading templates.
+  $tdir = Join-Path $ToolDir "nuclei-templates"
   if ($Command -eq "update") {
-    Write-Host "-- updating Nuclei templates"
-    & $nucleiExe -update-templates -silent -duc *> $null
+    Write-Host "-- downloading / updating Nuclei templates into $tdir"
+    $tu = (& $nucleiExe -update-templates -ud $tdir -nc 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+      Warn "Nuclei templates update failed: $((($tu -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 2) -join ' / ')"
+    }
+  }
+  # without templates Nuclei exits at once ("no templates provided") and checks nothing
+  $hasTpl = @(Get-ChildItem -Path $tdir -Recurse -Filter *.yaml -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0
+  if (-not $hasTpl) {
+    $old = Join-Path $env:USERPROFILE "nuclei-templates"
+    if (@(Get-ChildItem -Path $old -Recurse -Filter *.yaml -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0) {
+      $tdir = $old; $hasTpl = $true
+    }
+  }
+  if ($hasTpl) {
+    $env:NUCLEI_TEMPLATES = $tdir
+    Ok "Nuclei templates: $tdir"
+  } else {
+    Warn "Nuclei templates not found: Nuclei checks will not run (.\run.bat update downloads them)"
   }
   Ok "Nuclei: $nucleiExe"
 } else { Warn "Nuclei not installed: its checks are skipped (.\run.bat update downloads it)" }
@@ -257,6 +303,18 @@ $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolD
 if (-not $nxcExe -and $Command -eq "update") {
   Write-Host "-- downloading NetExec (read-only SMB / RDP / WinRM checks)"
   if (Get-GithubAsset "Pennyw0rth/NetExec" "(?i)windows" (Join-Path $ToolDir "netexec")) {
+    $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
+    if (-not $nxcExe) {
+      # a single .exe with the platform in its name, e.g. nxc-windows-latest.exe
+      $f = Get-ChildItem -Path (Join-Path $ToolDir "netexec") -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue |
+           Where-Object { $_.Name -match '^(nxc|netexec)' } | Select-Object -First 1
+      if ($f) { $nxcExe = $f.FullName }
+    }
+    if (-not $nxcExe) {
+      Warn "NetExec was downloaded but the .exe is gone: Windows Defender probably removed it (see Windows Security > Protection history)."
+    }
+  }
+  if (-not $nxcExe -and (Install-NetExecPip (Join-Path $ToolDir "netexec"))) {
     $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
   }
 }

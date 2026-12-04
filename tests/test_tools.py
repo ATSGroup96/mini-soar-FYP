@@ -39,8 +39,8 @@ class Done:
 # ---- Nuclei ------------------------------------------------------------------------
 def test_targets_only_from_this_hosts_open_tcp_ports():
     t = nuclei_scan.build_targets(META_IP, SVC)
-    assert t == sorted({f"http://{META_IP}:80", f"https://{META_IP}:443", f"{META_IP}:80",
-                        f"{META_IP}:443", f"{META_IP}:445"})               # no UDP 53
+    assert t == sorted({f"http://{META_IP}:80", f"https://{META_IP}:443",
+                        f"{META_IP}:445"})          # web ports once (as URL), no UDP 53
 
 
 def test_command_is_non_intrusive():

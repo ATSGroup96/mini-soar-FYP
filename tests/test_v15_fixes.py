@@ -494,3 +494,162 @@ def test_same_cve_in_two_different_programs_stays_two_tickets(supa):
     titles = sorted(t["title"] for t in supa.rows("tickets") if "48795" in t["title"])
     assert titles == ["CVE-2023-48795 on ftp:2121 (192.168.56.101)",
                       "CVE-2023-48795 on ssh:22 (192.168.56.101)"]
+
+
+# ---- cloud unreachable (Supabase paused / no internet) -------------------------
+def test_scan_results_survive_an_unreachable_cloud(supa, monkeypatch):
+    """getaddrinfo failed used to crash the whole scan after it had finished."""
+    from ml.risk_score import score_host
+    from scanner import uplink
+    from tests.conftest import make_host
+
+    def down(*a, **k):
+        raise OSError(11001, "getaddrinfo failed")
+    monkeypatch.setattr(uplink, "_push_cloud", down)
+    out = uplink.push_scan({"scope": "lab", "summary": {}}, [score_host(make_host())])
+    assert out["mode"] == "offline" and "not reachable" in out["error"]
+    assert uplink.load_bundle(out["path"])["hosts"][0]["ip"] == META_IP   # kept, signed
+
+    def bug(*a, **k):
+        raise KeyError("x")                      # a real bug still surfaces
+    monkeypatch.setattr(uplink, "_push_cloud", bug)
+    with pytest.raises(KeyError):
+        uplink.push_scan({"scope": "lab", "summary": {}}, [score_host(make_host())])
+
+
+def test_cpe_sync_without_cloud_does_not_crash(supa, monkeypatch):
+    from intel import sync_cpe
+
+    class Down:
+        def table(self, *a):
+            raise OSError(11001, "getaddrinfo failed")
+    monkeypatch.setattr(sync_cpe, "get_service_client", lambda: Down())
+    assert sync_cpe.cpes_from_scans() == []
+
+
+# ---- a tool that did not run proves nothing is fixed ---------------------------
+def test_failed_nuclei_run_is_logged_with_its_error(monkeypatch, audit_actions):
+    """Real case: nuclei.exe exited 1 within a second with no findings."""
+    import subprocess
+    from scanner import nuclei_scan
+    monkeypatch.setattr(nuclei_scan, "binary", lambda: "nuclei")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: types.SimpleNamespace(
+        returncode=1, stdout="", stderr="\x1b[31m[FTL]\x1b[0m Could not run nuclei: no templates provided for scan"))
+    assert nuclei_scan.check_host(META_IP, [{"port": 21, "service_name": "ftp"}]) == []
+    assert nuclei_scan.LAST_RUN[META_IP] == "failed"
+    assert "nuclei.failed" in audit_actions()
+    from pathlib import Path
+    import json
+    last = [json.loads(x) for x in Path("audit/audit_chain.jsonl").read_text().splitlines()][-1]
+    assert last["detail"]["error"].endswith("no templates provided for scan") and "\x1b" not in last["detail"]["error"]
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: types.SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    nuclei_scan.check_host(META_IP, [{"port": 21, "service_name": "ftp"}])
+    assert nuclei_scan.LAST_RUN[META_IP] == "ok"          # ran, found nothing
+
+
+def test_findings_of_a_tool_that_failed_stay_open(supa, monkeypatch):
+    """Windows Defender removed nxc.exe between two scans; its SMB findings
+    must not show as fixed."""
+    from ml.risk_score import score_host
+    from scanner import uplink
+    from tests.conftest import make_host
+
+    def host(with_tool: bool, incomplete=()):
+        h = make_host()
+        if with_tool:
+            h["vulnerabilities"].append({
+                "cve_id": None, "source": "netexec", "finding_key": "netexec:smbv1-enabled",
+                "title": "SMBv1 enabled", "port": 21, "severity": "medium", "cvss_score": 5.0})
+        h["tools_incomplete"] = list(incomplete)
+        return score_host(h)
+
+    uplink.push_scan({"scope": "lab", "summary": {}}, [host(True)])
+    row = lambda: next(v for v in supa.rows("vulnerabilities") if v.get("finding_key") == "netexec:smbv1-enabled")
+    assert row()["status"] == "open"
+    uplink.push_scan({"scope": "lab", "summary": {}}, [host(False, incomplete=["netexec"])])
+    assert row()["status"] == "open"                      # tool failed: still open
+    uplink.push_scan({"scope": "lab", "summary": {}}, [host(False)])
+    assert row()["status"] == "remediated"                # tool ran and did not see it
+
+
+def test_engine_reports_which_tools_did_not_complete(monkeypatch, set_env):
+    from scanner import engine, netexec_check, nuclei_scan
+    set_env(SCAN_NUCLEI="true", SCAN_NETEXEC="true")
+
+    def nuc(ip, s):
+        nuclei_scan.LAST_RUN[ip] = "ok"
+        return []
+
+    def nxc(ip, s):
+        netexec_check.LAST_RUN[ip] = "missing"
+        return []
+    monkeypatch.setattr(nuclei_scan, "check_host", nuc)
+    monkeypatch.setattr(netexec_check, "check_host", nxc)
+    inc: list = []
+    engine._try_tools(META_IP, [], inc)
+    assert inc == ["netexec"]
+    set_env(SCAN_NUCLEI="false")
+    inc = []
+    engine._try_tools(META_IP, [], inc)
+    assert inc == ["nuclei", "netexec"]
+
+
+# ---- v17: Defender-safe NetExec runs, Nuclei templates folder ----
+
+def test_netexec_unpacks_inside_its_own_folder_on_windows(tmp_path, monkeypatch):
+    from scanner import netexec_check
+    exe = tmp_path / "netexec" / "nxc.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    monkeypatch.setattr(netexec_check, "_WINDOWS", True)
+    env = netexec_check.tool_env(str(exe))
+    assert env["TMP"] == env["TEMP"] == str(exe.parent.resolve() / "_tmp")
+    assert (exe.parent / "_tmp").is_dir()
+    monkeypatch.setattr(netexec_check, "_WINDOWS", False)
+    monkeypatch.setenv("TMP", "/x")
+    assert netexec_check.tool_env(str(exe))["TMP"] == "/x"
+
+
+def test_nuclei_uses_the_templates_folder_from_the_launcher(tmp_path, monkeypatch):
+    from scanner import nuclei_scan
+    monkeypatch.setenv("NUCLEI_TEMPLATES", str(tmp_path / "missing"))
+    assert nuclei_scan.templates_dir() is None
+    monkeypatch.setenv("NUCLEI_TEMPLATES", str(tmp_path))
+    assert nuclei_scan.templates_dir() == str(tmp_path)
+    cmd = nuclei_scan.build_command("nuclei", "t.txt", nuclei_scan.templates_dir())
+    assert cmd[cmd.index("-t") + 1] == str(tmp_path)
+    assert "-t" not in nuclei_scan.build_command("nuclei", "t.txt")
+    assert "-tags" in cmd and "-etags" in cmd
+    assert "javascript" in cmd[cmd.index("-ept") + 1]
+
+
+def test_rescan_does_not_rewrite_unchanged_findings():
+    from tests.fakes import FakeSupabase
+    from scanner import uplink
+    db = FakeSupabase()
+    v = {"cve_id": "CVE-2011-2523", "cvss_score": 9.8, "severity": "critical", "port": 21,
+         "ml_risk_score": 88.5, "ml_reasons": ["KEV"], "in_kev": True, "description": "x"}
+    uplink._insert_vuln(db, "a1", "s1", v, None)
+    stored = uplink._known_vulns(db, "a1")
+    row = next(iter(stored.values()))
+    before = len(db.calls)
+    uplink._insert_vuln(db, "a1", "s1", dict(v), row)
+    assert len(db.calls) == before                       # nothing written
+    uplink._insert_vuln(db, "a1", "s1", dict(v, ml_risk_score=91.0), row)
+    assert db.calls[-1] == ("vulnerabilities", "update")  # a real change is written
+    # the database keeps numeric(5,2) / numeric(6,5): the engine's extra decimals are no change
+    stored_row = dict(row, ml_risk_score=91.0, epss_score=0.97123)
+    before = len(db.calls)
+    uplink._insert_vuln(db, "a1", "s1", dict(v, ml_risk_score=91.0034, epss_score=0.971234567), stored_row)
+    assert len(db.calls) == before
+
+
+def test_known_vulns_reads_past_the_1000_row_page():
+    from tests.fakes import FakeSupabase
+    from scanner import uplink
+    db = FakeSupabase()
+    db.tables["vulnerabilities"] = [{"id": f"{i:05d}", "asset_id": "a1", "cve_id": f"CVE-X-{i}",
+                                     "service_id": None, "status": "open"} for i in range(1203)]
+    assert len(uplink._known_vulns(db, "a1")) == 1203

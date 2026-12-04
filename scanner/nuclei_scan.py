@@ -64,11 +64,21 @@ def available() -> bool:
     return binary() is not None
 
 
+def templates_dir() -> str | None:
+    """Templates folder set by the launcher (tools\\nuclei-templates), if it exists.
+    None = Nuclei uses its own default folder."""
+    d = (os.environ.get("NUCLEI_TEMPLATES", "") or "").strip().strip('"')
+    return d if d and Path(d).is_dir() else None
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def _timeout() -> int:
     try:
-        return max(60, int(os.environ.get("NUCLEI_TIMEOUT", "600") or 600))
+        return max(60, int(os.environ.get("NUCLEI_TIMEOUT", "300") or 300))
     except ValueError:
-        return 600
+        return 300
 
 
 def build_targets(ip: str, services) -> list[str]:
@@ -84,17 +94,26 @@ def build_targets(ip: str, services) -> list[str]:
             continue
         name = name.lower()
         if name in WEB_NAMES or "http" in name:
+            # a web port gets its URL only: as ip:port too, every web template
+            # ran twice on it (the scan hit its 10 minute limit on meta)
             scheme = "https" if ("https" in name or "ssl" in name or port in TLS_PORTS) else "http"
             out.append(f"{scheme}://{ip}:{port}")
-        out.append(f"{ip}:{port}")
+        else:
+            out.append(f"{ip}:{port}")
     return sorted(set(out))
 
 
-def build_command(nuclei: str, target_file: str) -> list[str]:
-    return [nuclei, "-l", target_file, "-jsonl", "-silent", "-nc", "-duc", "-ni", "-dr", "-or",
+def build_command(nuclei: str, target_file: str, templates: str | None = None) -> list[str]:
+    tpl = ["-t", templates] if templates else []
+    return [nuclei, "-l", target_file, *tpl, "-jsonl", "-silent", "-nc", "-duc", "-ni", "-dr", "-or",
             "-tags", RUN_TAGS, "-etags", EXCLUDE_TAGS,
+            # JavaScript templates (SSH / SMB / database logins...) are slow and
+            # repeat what the default-credential check and NetExec already do;
+            # with them Nuclei ran 10 minutes on one host and was cut off
+            "-ept", "javascript,code,headless",
             "-severity", "info," + SEVERITIES,
-            "-rl", "50", "-c", "10", "-bs", "5", "-timeout", "5", "-retries", "1",
+            # one lab host: its ports are checked in parallel (-bs), 150 requests/s max
+            "-rl", "150", "-c", "25", "-bs", "25", "-timeout", "5", "-retries", "1",
             "-mhe", "15"]
 
 
@@ -180,19 +199,26 @@ def parse_jsonl(text: str, ip: str) -> list[dict]:
     return out
 
 
+# ip -> "ok" | "failed" | "missing" for the latest run. When Nuclei did not
+# complete, the engine must not treat its earlier findings as fixed.
+LAST_RUN: dict[str, str] = {}
+
+
 def check_host(ip: str, services) -> list[dict]:
     """Run Nuclei against one in-scope host. Never raises (a failed run = [])."""
     assert_in_scope(ip)
     nuclei = binary()
     if not nuclei:
+        LAST_RUN[ip] = "missing"
         return []
+    LAST_RUN[ip] = "failed"
     targets = build_targets(ip, services)
     if not targets:
         return []
     with tempfile.TemporaryDirectory(prefix="minisoar-nuclei-") as tmp:
         tfile = Path(tmp) / "targets.txt"
         tfile.write_text("\n".join(targets) + "\n", encoding="utf-8")
-        cmd = build_command(nuclei, str(tfile))
+        cmd = build_command(nuclei, str(tfile), templates_dir())
         log_event("engine", "nuclei.start", ip, {"targets": targets})
         slog.send(f"nuclei started: {ip} ({len(targets)} targets)", slog.INFO)
         try:
@@ -208,8 +234,14 @@ def check_host(ip: str, services) -> list[dict]:
             log_event("engine", "nuclei.error", ip, {"error": str(e)[:200]})
             return []
     findings = parse_jsonl(proc.stdout, ip)
-    log_event("engine", "nuclei.finish", ip,
-              {"rc": proc.returncode, "findings": [f["finding_key"] for f in findings][:50]})
+    # Nuclei exits 0 also when it finds nothing; another code with no results
+    # means it did not run (no templates, bad flag, blocked by antivirus...)
+    ok = proc.returncode == 0 or bool(findings)
+    LAST_RUN[ip] = "ok" if ok else "failed"
+    detail = {"rc": proc.returncode, "findings": [f["finding_key"] for f in findings][:50]}
+    if not ok:
+        detail["error"] = _ANSI_RE.sub("", (proc.stderr or proc.stdout or "")).strip()[-400:]
+    log_event("engine", "nuclei.finish" if ok else "nuclei.failed", ip, detail)
     for f in findings:
         if f["severity"] in ("high", "critical") or f["default_login"]:
             slog.send(f"NUCLEI {f['severity'].upper()} on {ip}:{f['port']} {f['title']}", slog.ALERT)

@@ -184,6 +184,21 @@ lib/nav.ts = stages + per-page purpose/help; components/AppShell (sidebar drawer
 Topbar = stage, title, purpose, help, scan; lib/ui = Badge/Section/Note/Segmented/Stepper/Term (glossary)/labels.
 lib/theme.useColors() for charts + Cytoscape. System fonts only (no next/font download). Logic unchanged.
 
+## v17 (2026-12-04): first real Windows tool runs
+Supabase unreachable (paused project / DNS) no longer crashes a scan: push_scan stores the bundle offline;
+sync-cpe without cloud prints a hint. Nuclei/NetExec record LAST_RUN ok|failed|missing; host_result
+"tools_incomplete" = tools that did not finish, and their old findings are NOT marked remediated.
+nuclei.failed audit entry carries Nuclei's stderr. Launcher: NetExec from the newest release that has a Windows
+asset (pip fallback needs git); Nuclei templates go to tools\nuclei-templates (-ud; never -duc on update, it
+blocks the download) and NUCLEI_TEMPLATES -> scanner passes -t. nxc.exe is a PyInstaller bundle: TMP/TEMP point at
+tools\netexec\_tmp so the unpacked modules stay inside the Defender-excluded folder (user excluded only that folder).
+Real run: NetExec on meta = smbv1-enabled, smb-signing-not-required, smb-null-session, smb-anonymous-share-write.
+Speed (real run: Nuclei hit its 600 s limit, cloud upload of 806 CVEs took 6 min): web ports go to Nuclei only
+as URL (not also ip:port), -rl 150 -c 25 -bs 25; uplink reads all stored vulns (paged, 1000/page) and skips the
+write when nothing changed (_unchanged; numbers compared at the stored numeric(p,s) precision, else every row
+looked changed). Nuclei: -ept javascript,code,headless (JS login templates were the slow part and duplicate
+default_creds/NetExec), NUCLEI_TIMEOUT default 300. Tests: 520 passed, 1 skipped.
+
 ## TODO (v15)
 1. Supabase: run migration 007 (after 006). `run.bat update`, `run.bat test`, restart, ONE scan.
 2. docs/LAB_CHECKLIST.md rows 1.6-1.10, 3.4, 5.8, 8.5, 8.6 (v15 checks), then the older rows.

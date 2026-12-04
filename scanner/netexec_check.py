@@ -46,6 +46,32 @@ _WIN_PATHS = (r"tools\netexec\nxc.exe", r"tools\nxc\nxc.exe",
               os.path.expandvars(r"%USERPROFILE%\pipx\venvs\netexec\Scripts\nxc.exe"))
 
 
+# ip -> "ok" | "failed" | "missing" for the latest run (see nuclei_scan.LAST_RUN)
+LAST_RUN: dict[str, str] = {}
+
+
+_WINDOWS = os.name == "nt"
+
+
+def tool_env(nxc: str) -> dict:
+    """Environment for NetExec runs.
+
+    The Windows nxc.exe is a PyInstaller bundle: every run unpacks its Python
+    modules (pypykatz, lsassy, ...) into %TEMP%\\_MEIxxxx, and Windows Defender
+    flags that copy even when the tools folder itself is excluded. TMP / TEMP
+    point at a folder next to the binary, so the unpacked copy stays inside
+    the folder the user excluded (and is deleted again when nxc exits)."""
+    env = dict(os.environ, NO_COLOR="1", TERM="dumb")
+    if _WINDOWS:
+        tmp = Path(nxc).resolve().parent / "_tmp"
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            env["TMP"] = env["TEMP"] = str(tmp)
+        except OSError:
+            pass
+    return env
+
+
 class NotReadOnly(RuntimeError):
     """A NetExec command with a not-allowed argument was refused."""
 
@@ -196,14 +222,16 @@ def check_host(ip: str, services) -> list[dict]:
     assert_in_scope(ip)
     nxc = binary()
     if not nxc:
+        LAST_RUN[ip] = "missing"
         return []
+    LAST_RUN[ip] = "ok"
     ports = {getattr(s, "port", None) if not isinstance(s, dict) else s.get("port")
              for s in services}
     cmds = build_commands(nxc, ip, {p for p in ports if p is not None})
     if not cmds:
         return []
     findings: list[dict] = []
-    env = dict(os.environ, NO_COLOR="1", TERM="dumb")
+    env = tool_env(nxc)
     for name, argv in cmds:
         try:
             assert_read_only(argv, ip)
@@ -215,6 +243,8 @@ def check_host(ip: str, services) -> list[dict]:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env,
                                   encoding="utf-8", errors="replace")
         except Exception as e:
+            # e.g. "file contains a virus": Windows Defender removed nxc.exe mid-scan
+            LAST_RUN[ip] = "failed"
             log_event("engine", "netexec.error", ip, {"check": name, "error": str(e)[:200]})
             continue
         findings += _PARSERS[name](proc.stdout + "\n" + proc.stderr, _port_of(argv))

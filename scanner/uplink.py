@@ -115,6 +115,37 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
         return {"mode": "offline", "path": offline_path,
                 "rogue": sum(1 for h in host_results if h.get("is_rogue"))}
 
+    try:
+        return _push_cloud(client, scan_meta, host_results, offline_path)
+    except Exception as e:
+        if not _is_network_error(e):
+            raise
+        # Supabase unreachable (no internet, project paused or deleted: the host
+        # name then no longer resolves). The scan is not lost: the encrypted copy
+        # in data/offline_results stays, and the caller gets a clear message.
+        msg = (f"Cloud database not reachable ({type(e).__name__}: {str(e)[:120]}). "
+               f"Results kept offline in {offline_path}. If the Supabase project is "
+               f"paused, resume it in the Supabase dashboard.")
+        log_event("engine", "uplink.unreachable", scan_meta.get("scope", ""),
+                  {"stored": offline_path, "error": str(e)[:200]})
+        slog.send(msg, slog.ERR)
+        print("  [!] " + msg)
+        return {"mode": "offline", "error": msg, "path": offline_path,
+                "rogue": sum(1 for h in host_results if h.get("is_rogue"))}
+
+
+def _is_network_error(e: BaseException) -> bool:
+    """Connection problems (DNS, refused, timeout, TLS), not bugs in our code."""
+    try:
+        import httpx
+        if isinstance(e, (httpx.TransportError,)):
+            return True
+    except Exception:
+        pass
+    return isinstance(e, (OSError, ConnectionError, TimeoutError))
+
+
+def _push_cloud(client, scan_meta: dict, host_results: list[dict], offline_path: str) -> dict:
     # 2) create the scan row
     scan_row = client.table("scans").insert({
         "scope": scan_meta.get("scope", ""),
@@ -167,7 +198,7 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
 
     _record_network_risk(client, scan_id)
 
-    sig = sign_payload(_canonical(bundle))
+    sig = sign_payload(_canonical({"scan": scan_meta, "hosts": host_results}))
     log_event("engine", "uplink.cloud", scan_meta.get("scope", ""),
               {"scan_id": scan_id, "hosts": len(host_results),
                "rogue": rogue_count, "changes": changes,
@@ -234,7 +265,8 @@ def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict) -> N
                    f"{v['cve_id']} was found on {h['ip']}"
                    + (f" port {v['port']}" if v.get("port") else "") + ".",
                    "/vulnerabilities")
-    _resolve_missing_vulns(client, existing, seen_vulns)
+    _resolve_missing_vulns(client, existing, seen_vulns,
+                           skip_sources=set(h.get("tools_incomplete") or []))
 
     # roll up asset risk from the scan's ML scoring + keep the trend
     if h.get("risk_score") is not None:
@@ -384,12 +416,24 @@ def finding_id(v: dict) -> str:
     return str(v.get("finding_key") or v.get("cve_id") or "")
 
 
+PAGE = 1000          # Supabase returns at most 1000 rows per request
+
+
+def _all_rows(client, table: str, asset_id: str) -> list[dict]:
+    rows: list[dict] = []
+    while True:
+        page = (client.table(table).select("*").eq("asset_id", asset_id)
+                .order("id").range(len(rows), len(rows) + PAGE - 1).execute().data) or []
+        rows += page
+        if len(page) < PAGE:
+            return rows
+
+
 def _known_vulns(client, asset_id: str) -> dict:
-    """{(finding id, service_id): row} as stored before this scan."""
+    """{(finding id, service_id): row} as stored before this scan (full rows,
+    so an unchanged finding is not written again)."""
     try:
-        rows = (client.table("vulnerabilities")
-                .select("id,cve_id,finding_key,service_id,status,ml_reasons,ml_risk_score")
-                .eq("asset_id", asset_id).execute().data)
+        rows = _all_rows(client, "vulnerabilities", asset_id)
     except Exception:
         try:      # database before migration 006 (no finding_key column)
             rows = (client.table("vulnerabilities")
@@ -436,6 +480,9 @@ def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | No
         # (accepted / false_positive) survive; new rows default to 'open'
     }
 
+    if existing and _unchanged(existing, row):
+        return existing["id"]   # same as stored: no write (a re-scan of 800 CVEs took minutes)
+
     def write(payload: dict):
         if existing:
             client.table("vulnerabilities").update(payload).eq("id", existing["id"]).execute()
@@ -456,6 +503,34 @@ def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | No
             return write(row)
         except Exception:
             return None  # a transient error should not abort the whole scan
+
+
+# decimals the database keeps (schema.sql numeric(p,s)); the engine's values
+# have more, so they must be compared at the stored precision
+_DECIMALS = {"cvss_score": 1, "epss_score": 5, "epss_percentile": 5, "ml_risk_score": 2}
+
+
+def _same_value(old, new, decimals: int | None = None) -> bool:
+    empty = (None, "", [], {})
+    if old in empty or new in empty:
+        return old in empty and new in empty
+    if isinstance(old, (int, float, str)) and isinstance(new, (int, float)) \
+            and not isinstance(new, bool) and not isinstance(old, bool):
+        try:
+            o, n = float(old), float(new)
+        except ValueError:
+            return False
+        if decimals is not None:
+            return round(o, decimals) == round(n, decimals)
+        return abs(o - n) < 1e-6
+    return old == new
+
+
+def _unchanged(existing: dict, row: dict) -> bool:
+    """True when every field this scan would write already has that value.
+    A column missing from the stored row (older database) counts as a change."""
+    return all(k in existing and _same_value(existing[k], val, _DECIMALS.get(k))
+               for k, val in row.items())
 
 
 def _merge_vuln(client, row: dict, v: dict) -> None:
@@ -481,10 +556,13 @@ def _merge_vuln(client, row: dict, v: dict) -> None:
         pass
 
 
-def _resolve_missing_vulns(client, existing: dict, seen: set) -> None:
-    """An open vuln that no longer shows up has been fixed -> mark remediated."""
+def _resolve_missing_vulns(client, existing: dict, seen: set, skip_sources: set = frozenset()) -> None:
+    """An open vuln that no longer shows up has been fixed -> mark remediated.
+    Findings of a tool that did not complete this time (skip_sources) stay open."""
     try:
         for key, r in existing.items():
+            if r.get("status") == "open" and key not in seen and r.get("source") in skip_sources:
+                continue
             if r.get("status") == "open" and key not in seen:
                 client.table("vulnerabilities").update(
                     {"status": "remediated"}).eq("id", r["id"]).execute()

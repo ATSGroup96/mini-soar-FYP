@@ -55,7 +55,13 @@ def cpes_from_scans() -> list[str]:
     if not client:
         print("Supabase not configured; pass CPEs on the command line.")
         return []
-    rows = client.table("services").select("cpe").execute().data or []
+    try:
+        rows = client.table("services").select("cpe").execute().data or []
+    except Exception as e:
+        # cloud unreachable (no internet, Supabase project paused): nothing to sync
+        print(f"Cloud database not reachable, cannot read the scanned software "
+              f"({type(e).__name__}: {str(e)[:120]}).")
+        return []
     return sorted({r["cpe"] for r in rows if r.get("cpe")})
 
 

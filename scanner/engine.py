@@ -60,18 +60,29 @@ def _enabled(name: str) -> bool:
     return (os.environ.get(name, "true") or "true").strip().lower() not in ("false", "0", "no", "off")
 
 
-def _try_tools(ip: str, services) -> list[dict]:
+TOOL_SOURCE = {"nuclei_scan": "nuclei", "netexec_check": "netexec"}
+
+
+def _try_tools(ip: str, services, incomplete: list | None = None) -> list[dict]:
     """Nuclei template checks + NetExec read-only posture checks for one host.
-    A missing tool or a tool error never stops the scan."""
+    A missing tool or a tool error never stops the scan. Tools that did not
+    complete are added to `incomplete`: their earlier findings stay open
+    (a tool that did not run proves nothing is fixed)."""
     found: list[dict] = []
     for env, mod in (("SCAN_NUCLEI", "nuclei_scan"), ("SCAN_NETEXEC", "netexec_check")):
         if not _enabled(env):
+            if incomplete is not None:
+                incomplete.append(TOOL_SOURCE[mod])
             continue
         try:
             module = __import__(f"scanner.{mod}", fromlist=["check_host"])
             found += module.check_host(ip, services)
+            status = getattr(module, "LAST_RUN", {}).get(ip, "ok")
         except Exception as e:
             log_event("engine", f"{mod}.error", ip, {"error": str(e)[:200]})
+            status = "failed"
+        if status != "ok" and incomplete is not None:
+            incomplete.append(TOOL_SOURCE[mod])
     return found
 
 
@@ -143,7 +154,8 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
         certs = [vars(c) for c in tls_check.check_host(host.ip, hs.services)]
 
         # Nuclei (misconfig / panels / default logins) + NetExec (SMB / RDP / WinRM)
-        extra = _try_tools(host.ip, hs.services) if hs.scan_ok else []
+        incomplete: list[str] = []
+        extra = _try_tools(host.ip, hs.services, incomplete) if hs.scan_ok else []
 
         host_result = {
             "ip": hs.ip, "mac": hs.mac, "hostname": hs.hostname,
@@ -153,6 +165,8 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
             # False when nmap failed or timed out: "no open ports" then proves
             # nothing, and the upload / ticket steps leave this host untouched
             "scan_ok": hs.scan_ok,
+            # Nuclei / NetExec runs that did not complete: their old findings stay open
+            "tools_incomplete": incomplete if hs.scan_ok else ["nuclei", "netexec"],
         }
 
         _try_cve_match(host_result)   # Part 3 (optional)
