@@ -20,6 +20,9 @@ FEATURE_NAMES = [
     "rogue_asset",       # 0/1   unauthorized device
 ]
 
+# reason text attached to a finding whose CVE is on the team's watchlist
+WATCHLIST_REASON = "on CVE watchlist"
+
 # human-readable explanations keyed by feature, used in the explainable output
 FEATURE_EXPLANATION = {
     "cvss": "CVSS base severity",
@@ -33,6 +36,23 @@ FEATURE_EXPLANATION = {
     "asset_exposure": "Overall open-port exposure of the host",
     "rogue_asset": "Unauthorized / rogue device",
 }
+# wording for a yes/no feature that is "no" on this finding: its contribution
+# is then usually negative, and "Vulnerable version confirmed (-12)" read as if
+# the version WAS confirmed
+FEATURE_EXPLANATION_ABSENT = {
+    "in_kev": "Not on CISA KEV",
+    "has_default_cred": "No default credential on this service",
+    "internet_facing": "Not reachable from outside the lab segment",
+    "version_confirmed": "Vulnerable version NOT confirmed",
+    "rogue_asset": "Known (authorized) device",
+}
+
+
+def explain(name: str, value: float) -> str:
+    """Plain-language reason for one feature, worded for its actual value."""
+    if name in FEATURE_EXPLANATION_ABSENT and value < 0.5:
+        return FEATURE_EXPLANATION_ABSENT[name]
+    return FEATURE_EXPLANATION.get(name, name)
 
 # service name -> criticality weight
 _CRIT = {

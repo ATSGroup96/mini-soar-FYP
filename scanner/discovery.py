@@ -30,29 +30,41 @@ def arp_sweep(targets: list[str]) -> list[LiveHost]:
     from common.netmode import is_nat, is_windows
     if is_nat():
         return []  # Docker Desktop (Windows): no layer-2 access to the lab
-    if is_windows():
-        # Windows native: scapy would send on the default (Wi-Fi) adapter.
-        # nmap -sn (below) does the ARP ping on the right adapter via Npcap
-        # and returns the MAC address too.
-        return []
     targets = filter_targets(targets)
     if not targets:
         return []
     try:
-        from scapy.all import ARP, Ether, srp  # imported lazily
+        from scapy.all import ARP, Ether, srp, conf  # imported lazily
     except Exception:
-        return []  # scapy/libpcap unavailable -> caller falls back to nmap
+        return []  # scapy/libpcap (Npcap on Windows) unavailable -> nmap fallback
 
     hosts: list[LiveHost] = []
+    # Send on the adapter that routes to the lab, not the default one
+    # (on Windows the default is usually Wi-Fi, not the VirtualBox adapter).
+    iface = _route_iface(conf, targets[0]) if is_windows() else None
     # batch the request; 2s timeout is plenty on a host-only lab net
     pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=targets)
     try:
-        answered, _ = srp(pkt, timeout=2, verbose=0)
-    except PermissionError:
-        return []  # needs NET_RAW; compose grants it, bare runs may not
+        kw = {"timeout": 2, "verbose": 0}
+        if iface is not None:
+            kw["iface"] = iface
+        answered, _ = srp(pkt, **kw)
+    except Exception:
+        # PermissionError (no NET_RAW / not Administrator), no Npcap, bad
+        # adapter -> nmap -sn below still finds the hosts (and MACs)
+        return []
     for _, rcv in answered:
         hosts.append(LiveHost(ip=rcv.psrc, mac=rcv.hwsrc.lower(), method="arp"))
     return hosts
+
+
+def _route_iface(conf, ip: str):
+    """Adapter scapy's routing table uses for `ip` (None if unknown)."""
+    try:
+        iface = conf.route.route(ip)[0]
+        return iface or None
+    except Exception:
+        return None
 
 
 def nmap_ping(targets: list[str]) -> list[LiveHost]:

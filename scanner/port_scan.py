@@ -7,16 +7,22 @@ pipeline consumes. CPE strings from nmap feed the offline CVE matcher.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
+from xml.etree import ElementTree
 
 from common.allowlist import assert_in_scope
 from common.audit import log_event
 from common import syslog_logger as slog
 
 # A focused default port set keeps lab scans quick; override with full_ports=True
+# Every port a later check looks at must be scanned here, otherwise that
+# check can never fire (tests/test_v15_fixes.py keeps this list in step with
+# netexec_check, tls_check, nuclei_scan, playbooks and prioritization).
 DEFAULT_PORTS = (
-    "21,22,23,25,53,80,110,111,135,139,143,443,445,512,513,514,"
-    "993,995,1099,1433,1524,2049,2121,3306,3389,3632,5432,5900,6000,6667,8009,8080,8180,8787"
+    "21,22,23,25,53,80,88,110,111,135,139,143,389,443,445,465,512,513,514,587,636,"
+    "990,993,995,1099,1433,1524,2049,2121,3268,3269,3306,3389,3632,5061,5432,5900,"
+    "5985,5986,6000,6200,6379,6667,8009,8080,8180,8443,8787,9443,27017"
 )
 
 
@@ -40,6 +46,74 @@ class HostScan:
     os_guess: str = ""
     os_accuracy: int = 0
     services: list[ServiceInfo] = field(default_factory=list)
+    # False = nmap failed / timed out for this host, so "no open ports" is NOT
+    # a finding. Re-scan verification must ignore such a host.
+    scan_ok: bool = False
+
+
+def _host_timeout_seconds() -> int:
+    """SCAN_HOST_TIMEOUT in .env (seconds per host, default 300, min 60)."""
+    try:
+        return max(60, int(os.environ.get("SCAN_HOST_TIMEOUT", "300") or 300))
+    except ValueError:
+        return 300
+
+
+def _raw_xml(nm):
+    """nmap's own XML output of the last scan (python-nmap keeps it), or None."""
+    try:
+        raw = nm.get_nmap_last_output()
+    except Exception:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    if not raw:
+        return None
+    try:
+        return ElementTree.fromstring(raw)
+    except ElementTree.ParseError:
+        return None
+
+
+def _host_xml(root, ip: str):
+    """The <host> element of `ip` in nmap's XML, or None."""
+    if root is None:
+        return None
+    for host in root.iter("host"):
+        if any(a.get("addr") == ip for a in host.iter("address")):
+            return host
+    return None
+
+
+def _timed_out(host_xml) -> bool:
+    """nmap gives up on a slow host (--host-timeout) and still lists it as 'up'
+    with no ports. Its XML marks that host timedout="true"; python-nmap does not
+    expose the flag, so read it from the raw output."""
+    return host_xml is not None and host_xml.get("timedout") == "true"
+
+
+def _application_cpes(host_xml) -> dict:
+    """
+    {(protocol, port): first application CPE} from nmap's XML.
+
+    nmap often lists two CPEs for one service, e.g. for OpenSSH on Ubuntu:
+        cpe:/a:openbsd:openssh:4.7p1     (the program)
+        cpe:/o:linux:linux_kernel        (the operating system)
+    python-nmap keeps only the LAST one, so the service would be looked up as
+    "linux kernel": wrong CVEs, and the real OpenSSH CVEs never downloaded.
+    """
+    out: dict = {}
+    if host_xml is None:
+        return out
+    for port in host_xml.iter("port"):
+        cpes = [c.text.strip() for c in port.iter("cpe") if c.text]
+        app = next((c for c in cpes if c.startswith(("cpe:/a:", "cpe:2.3:a:"))), None)
+        if app:
+            try:
+                out[(port.get("protocol", "tcp"), int(port.get("portid")))] = app
+            except (TypeError, ValueError):
+                continue
+    return out
 
 
 def _os_from_services(services) -> tuple[str, int]:
@@ -77,7 +151,8 @@ def scan_host(ip: str, mac: str | None = None, full_ports: bool = False,
     # -sV service/version; -sS SYN; -O OS; -T4 lab-speed; -n no DNS
     # NAT mode (Docker Desktop on Windows): -sT connect scan, no raw -O
     scan_type = "-sT -Pn --unprivileged" if nat else "-sS"
-    args = f"{scan_type} -sV {ports} -T4 -n --max-retries 2 --host-timeout 180s"
+    args = (f"{scan_type} -sV {ports} -T4 -n --max-retries 2 "
+            f"--host-timeout {_host_timeout_seconds()}s")
     if os_detect and not nat:
         args += " -O --osscan-guess"
 
@@ -89,7 +164,15 @@ def scan_host(ip: str, mac: str | None = None, full_ports: bool = False,
         return result
 
     if ip not in nm.all_hosts():
+        log_event("engine", "portscan.no_answer", ip, {})
         return result
+    host_xml = _host_xml(_raw_xml(nm), ip)
+    if _timed_out(host_xml):
+        log_event("engine", "portscan.timeout", ip,
+                  {"host_timeout_sec": _host_timeout_seconds()})
+        slog.send(f"port scan TIMED OUT: {ip} (result ignored)", slog.WARNING)
+        return result
+    result.scan_ok = True
 
     node = nm[ip]
     hostnames = node.hostnames() or []
@@ -106,6 +189,7 @@ def scan_host(ip: str, mac: str | None = None, full_ports: bool = False,
             result.os_accuracy = 0
 
     # services
+    app_cpes = _application_cpes(host_xml)
     for proto in ("tcp", "udp"):
         if proto not in node:
             continue
@@ -115,6 +199,8 @@ def scan_host(ip: str, mac: str | None = None, full_ports: bool = False,
             cpe = pdata.get("cpe", "")
             if isinstance(cpe, list):
                 cpe = cpe[0] if cpe else ""
+            # the program's CPE, not the operating system's (see _application_cpes)
+            cpe = app_cpes.get((proto, int(port)), cpe)
             result.services.append(ServiceInfo(
                 port=int(port), protocol=proto, state=pdata.get("state", ""),
                 service_name=pdata.get("name", ""),

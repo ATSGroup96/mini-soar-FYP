@@ -2,7 +2,11 @@
 Ticket creation + SLA timers + escalation + auto-suggested fixes.
 
 After a scan:
-  * open a ticket for each high-priority CVE (KEV, critical, or ML risk >= 70)
+  * open a ticket for each high-priority CVE (KEV, critical, ML risk >= 70,
+    or on the team's CVE watchlist). Unconfirmed version matches get a ticket
+    only when the CVE is on the watchlist or on CISA KEV (title tagged
+    [unconfirmed]). The same CVE on two ports of one host (Samba on 139 and
+    445) is ONE ticket that lists both ports
   * open a ticket for each default credential and each clear-text login service
   * attach an auto-suggested remediation playbook (soar/playbooks.py) to every
     ticket, so the analyst only confirms it
@@ -14,13 +18,19 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 
-from common.db import get_service_client
+from common.db import fetch_all, get_service_client
 from common.audit import log_event
+from common.notify import notify
+from ml.features import WATCHLIST_REASON
 from . import playbooks
 from .remediation import os_family
 
 # SLA windows (hours) by severity
 SLA_HOURS = {"critical": 24, "high": 72, "medium": 168, "low": 336, "info": 720}
+# a CVE with an ML risk score at or above this gets a ticket
+PRIORITY_RISK = 70
+# a Nuclei / NetExec finding of this severity gets a ticket (it was observed live)
+TOOL_TICKET_SEVERITIES = ("critical", "high", "medium")
 
 
 def _sla_due(severity: str) -> str:
@@ -54,29 +64,73 @@ def open_tickets_for_scan(host_results: list[dict] | None = None) -> int:
     if not client:
         return 0
 
-    services = {s["id"]: s for s in client.table("services").select("*").execute().data}
-    asset_os = {a["id"]: os_family(a.get("os_guess")) for a in
-                client.table("assets").select("id,os_guess").execute().data}
-    vulns = client.table("vulnerabilities").select("*").eq("status", "open").execute().data
+    services = {s["id"]: s for s in fetch_all(client, "services")}
+    asset_rows = fetch_all(client, "assets", columns="id,ip,os_guess")
+    asset_os = {a["id"]: os_family(a.get("os_guess")) for a in asset_rows}
+    asset_ip = {a["id"]: a.get("ip") for a in asset_rows}
+    vulns = fetch_all(client, "vulnerabilities", eq={"status": "open"})
     created = 0
 
-    # ---- CVE tickets ---------------------------------------------------------
+    # ---- finding tickets (CVE matches, Nuclei templates, NetExec checks) ------
+    # one ticket per (host, CVE / finding): the same flaw on two ports is one fix
+    groups: dict[tuple, list[dict]] = {}
     for v in vulns:
+        groups.setdefault(finding_key(v, services), []).append(v)
+    ticketed = {t.get("vuln_id") for t in fetch_all(client, "tickets", columns="vuln_id")
+                if t.get("vuln_id")}
+    done_groups: set[tuple] = set()
+    for v in vulns:
+        key = finding_key(v, services)
+        if key in done_groups:
+            continue
+        group = groups[key]
+        if any(g["id"] in ticketed for g in group):
+            done_groups.add(key)
+            continue
+        # the best-supported row of the group speaks for it
+        v = sorted(group, key=lambda g: (g.get("confidence") != "version-confirmed",
+                                         -(g.get("ml_risk_score") or 0)))[0]
+        watched = WATCHLIST_REASON in (v.get("ml_reasons") or [])
+        unconfirmed = v.get("confidence") == "version-unconfirmed"
+        tool = (v.get("source") or "cve") != "cve"
         priority = (v.get("in_kev") or (v.get("severity") == "critical")
-                    or (v.get("ml_risk_score") or 0) >= 70)
-        if not priority or v.get("confidence") == "version-unconfirmed":
+                    or (v.get("ml_risk_score") or 0) >= PRIORITY_RISK or watched
+                    # a problem a tool SAW on the live service (not a version guess)
+                    or (tool and v.get("severity") in TOOL_TICKET_SEVERITIES))
+        # an unconfirmed match ("this version MAY be affected") only gets a
+        # ticket when the team watches this CVE or it is exploited in the wild (KEV)
+        if not priority or (unconfirmed and not (watched or v.get("in_kev"))):
             continue
-        existing = client.table("tickets").select("id").eq("vuln_id", v["id"]).execute().data
-        if existing:
-            continue
+        done_groups.add(key)
         svc = services.get(v.get("service_id")) or {}
         sev = v.get("severity") or "medium"
-        where = f":{svc['port']}" if svc.get("port") else ""
-        title = f"{v['cve_id']} on {svc.get('service_name') or 'service'}{where}" + \
-                (" [KEV]" if v.get("in_kev") else "")
+        ip = asset_ip.get(v.get("asset_id"))
+        places = []
+        for g in sorted(group, key=lambda g: (services.get(g.get("service_id")) or {}).get("port") or 0):
+            s = services.get(g.get("service_id")) or {}
+            label = f"{s.get('service_name') or 'service'}" + (f":{s['port']}" if s.get("port") else "")
+            if label not in places:
+                places.append(label)
+        on = ", ".join(places) or "service"
+        name = v.get("cve_id") or v.get("title") or v.get("finding_key") or "finding"
+        if tool and v.get("cve_id") and v.get("title"):
+            name = f"{v['title']} ({v['cve_id']})"
+        title = f"{name} on {on}" + \
+                (" [KEV]" if v.get("in_kev") else "") + \
+                (" [unconfirmed]" if unconfirmed else "") + (f" ({ip})" if ip else "")
+        description = (v.get("description") or "")[:500]
+        if tool:
+            description = (f"Found by {v.get('source')} ({v.get('finding_key')}). "
+                           + (f"Evidence: {v.get('evidence')}. " if v.get("evidence") else "")
+                           + description)[:500]
+        if unconfirmed:
+            why = "On the CVE watchlist." if watched else \
+                  "On CISA KEV (exploited in the wild)."
+            description = (why + " The installed version could not be confirmed as "
+                           "affected: check the version on the host before fixing. " + description)[:500]
         if _insert_ticket(client, {
             "vuln_id": v["id"], "asset_id": v["asset_id"], "title": title,
-            "description": (v.get("description") or "")[:500],
+            "description": description,
             "severity": sev, "status": "open", "sla_due_at": _sla_due(sev),
             "suggested_action": playbooks.suggest(svc, cve=v, os=asset_os.get(v["asset_id"], "linux")),
         }):
@@ -89,7 +143,7 @@ def open_tickets_for_scan(host_results: list[dict] | None = None) -> int:
                   client.table("assets").select("id,ip").execute().data}
         for h in host_results:
             asset_id = assets.get(h["ip"])
-            if not asset_id:
+            if not asset_id or not h.get("scan_ok", True):
                 continue
             by_port = {s["port"]: s for s in h.get("services", [])}
             hos = os_family(h.get("os_guess"))
@@ -151,14 +205,15 @@ def resolve_by_rescan(host_results: list[dict] | None) -> int:
     """
     Close host-level tickets (exposed port / clear-text service / default
     credential) when the latest scan of that host no longer shows the problem.
-    Only hosts present in this scan are judged, so a partial scan never closes
-    tickets for hosts it did not look at.
+    Only hosts whose port scan really finished in this scan are judged, so a
+    partial, failed or timed-out scan never closes tickets.
     """
     client = get_service_client()
     if not client or not host_results:
         return 0
-    open_ports = {h["ip"]: {s["port"] for s in h.get("services", [])} for h in host_results}
-    cred_ports = {h["ip"]: {c["port"] for c in h.get("default_creds", [])} for h in host_results}
+    judged = [h for h in host_results if h.get("scan_ok", True)]
+    open_ports = {h["ip"]: {s["port"] for s in h.get("services", [])} for h in judged}
+    cred_ports = {h["ip"]: {c["port"] for c in h.get("default_creds", [])} for h in judged}
     n = 0
     for t in (client.table("tickets").select("id,title,status,vuln_id")
               .neq("status", "resolved").neq("status", "rejected").execute().data):
@@ -181,19 +236,35 @@ def resolve_by_rescan(host_results: list[dict] | None) -> int:
     return n
 
 
+def finding_key(v: dict, services: dict | None = None) -> tuple:
+    """Same host + same software + same CVE (or tool finding) = the same problem,
+    whichever port it was seen on (Samba on 139 and 445). The same CVE in two
+    different programs (Terrapin in OpenSSH :22 and ProFTPD :2121) is two fixes."""
+    svc = (services or {}).get(v.get("service_id")) or {}
+    product = (svc.get("product") or "").strip().lower()
+    if v.get("cve_id"):
+        return (v.get("asset_id"), "cve", v["cve_id"], product)
+    return (v.get("asset_id"), v.get("source") or "",
+            v.get("finding_key") or v.get("title") or v.get("id"), product)
+
+
 def resolve_fixed() -> int:
-    """Close CVE tickets whose vulnerability no longer appears (re-scan verified)."""
+    """Close CVE tickets whose vulnerability no longer appears (re-scan verified).
+    A ticket for a CVE seen on two ports closes only when BOTH are gone."""
     client = get_service_client()
     if not client:
         return 0
-    fixed = {v["id"] for v in client.table("vulnerabilities").select("id")
-             .eq("status", "remediated").execute().data}
+    rows = fetch_all(client, "vulnerabilities")
+    fixed = {v["id"]: v for v in rows if v.get("status") == "remediated"}
     if not fixed:
         return 0
+    services = {s["id"]: s for s in fetch_all(client, "services", columns="id,product")}
+    still_open = {finding_key(v, services) for v in rows if v.get("status") == "open"}
     n = 0
     for t in (client.table("tickets").select("id,vuln_id,status")
               .neq("status", "resolved").neq("status", "rejected").execute().data):
-        if t.get("vuln_id") in fixed:
+        v = fixed.get(t.get("vuln_id"))
+        if v and finding_key(v, services) not in still_open:
             client.table("tickets").update({"status": "resolved"}).eq("id", t["id"]).execute()
             n += 1
     if n:
@@ -213,10 +284,8 @@ def escalate_overdue() -> int:
     for t in overdue:
         client.table("tickets").update(
             {"escalated": True, "status": "escalated"}).eq("id", t["id"]).execute()
-        client.table("notifications").insert({
-            "level": "high", "title": "SLA breached",
-            "body": f"Ticket '{t['title']}' is past its SLA.", "link": "/tickets",
-        }).execute()
+        notify(client, "high", "SLA breached",
+               f"Ticket '{t['title']}' is past its SLA.", "/tickets")
     if overdue:
         log_event("engine", "tickets.escalated", "", {"count": len(overdue)})
     return len(overdue)

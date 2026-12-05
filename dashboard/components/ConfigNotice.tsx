@@ -1,18 +1,14 @@
 "use client";
 import { supabaseConfigured } from "@/lib/supabaseClient";
+import { Note } from "@/lib/ui";
 
 export default function ConfigNotice() {
   if (supabaseConfigured) return null;
   return (
-    <div className="card border-medium/50 bg-medium/10 mb-4">
-      <div className="text-medium font-semibold text-sm">Supabase not configured</div>
-      <p className="text-xs text-muted mt-1">
-        Set <code className="font-mono">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
-        <code className="font-mono">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in your{" "}
-        <code className="font-mono">.env</code>, load{" "}
-        <code className="font-mono">supabase/schema.sql</code>, then run a scan.
-        The UI renders with empty data until then.
-      </p>
-    </div>
+    <Note tone="medium" title="The dashboard is not connected to the database yet">
+      Set <code className="ident">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
+      <code className="ident">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in <code className="ident">.env</code>, load{" "}
+      <code className="ident">supabase/schema.sql</code>, then run a scan. Until then the pages stay empty.
+    </Note>
   );
 }

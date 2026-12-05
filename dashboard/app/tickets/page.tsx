@@ -1,36 +1,34 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { Wand2, Search, ArrowRight, Clock, AlertTriangle, X } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ConfigNotice from "@/components/ConfigNotice";
-import { useSession } from "@/components/AuthGate";
 import { useTable } from "@/lib/useData";
 import { api } from "@/lib/api";
-import { SeverityBadge, Empty } from "@/lib/ui";
-import { Wand2 } from "lucide-react";
+import {
+  SeverityBadge, Empty, Badge, Section, Segmented, StatusBadge, TICKET_STATUS, ACTION_LABEL, actionText, Term, Note,
+} from "@/lib/ui";
 
 function slaLeft(due?: string) {
-  if (!due) return { text: "–", cls: "text-muted" };
+  if (!due) return { text: "–", cls: "text-muted", late: false };
   const ms = new Date(due).getTime() - Date.now();
   const h = Math.round(ms / 3.6e6);
-  if (ms < 0) return { text: `overdue ${Math.abs(h)}h`, cls: "text-critical" };
-  if (h < 8) return { text: `${h}h left`, cls: "text-high" };
-  return { text: `${h}h left`, cls: "text-low" };
+  const human = (x: number) => (x >= 48 ? `${Math.round(x / 24)} days` : `${x} h`);
+  if (ms < 0) return { text: `${human(Math.abs(h))} overdue`, cls: "text-critical", late: true };
+  if (h < 8) return { text: `${human(h)} left`, cls: "text-high", late: false };
+  return { text: `${human(h)} left`, cls: "text-ink/80", late: false };
 }
-
-const STATUS_CLS: Record<string, string> = {
-  open: "bg-info/20 text-info border border-info/40",
-  in_progress: "bg-medium/20 text-medium border border-medium/40",
-  awaiting_approval: "bg-high/20 text-high border border-high/40",
-  approved: "bg-accent/20 text-accent border border-accent/40",
-  resolved: "bg-low/20 text-low border border-low/40",
-  rejected: "bg-panel2 text-muted border border-edge",
-  escalated: "bg-critical/20 text-critical border border-critical/40",
-};
 
 const ACTIONS = ["block_port", "stop_service", "disable_account"] as const;
 const PARAM_OF: Record<string, string> = {
   block_port: "port", stop_service: "service", disable_account: "username",
+};
+const PARAM_LABEL: Record<string, string> = {
+  block_port: "Port number", stop_service: "Service name or port", disable_account: "Username",
+};
+const PARAM_HINT: Record<string, string> = {
+  block_port: "e.g. 23", stop_service: "e.g. telnet", disable_account: "e.g. msfadmin",
 };
 
 function describe(a: any) {
@@ -38,8 +36,20 @@ function describe(a: any) {
   const p = a.params || {};
   const key = PARAM_OF[a.action_type];
   const v = (key && p[key]) ?? p.port ?? "";
-  return `${a.action_type} ${v}${p.os === "windows" ? " (win)" : ""}`;
+  return actionText(a.action_type, { ...p, [key || "port"]: v, proto: undefined });
 }
+
+// "CVE-2011-2523 on ftp:21 [KEV] (192.168.56.101)" -> parts for display
+function splitTitle(t: string) {
+  const ip = t.match(/\(([\d.:a-f/]+)\)\s*$/i)?.[1];
+  const kev = /\[KEV\]/.test(t);
+  const unconfirmed = /\[unconfirmed\]/.test(t);
+  const main = t.replace(/\s*\[(KEV|unconfirmed)\]/g, "").replace(/\s*\([\d.:a-f/]+\)\s*$/i, "");
+  return { main, ip, kev, unconfirmed };
+}
+
+type Filter = "active" | "overdue" | "done" | "all";
+const ACTIVE = (s: string) => !["resolved", "rejected"].includes(s);
 
 export default function TicketsPage() {
   const { rows } = useTable<any>("tickets", { orderBy: "created_at" });
@@ -49,7 +59,6 @@ export default function TicketsPage() {
     assets.rows.forEach((a: any) => (m[a.id] = String(a.ip)));
     return m;
   }, [assets.rows]);
-  const session = useSession();
 
   const [active, setActive] = useState<any>(null);
   const [action, setAction] = useState<string>("block_port");
@@ -58,6 +67,8 @@ export default function TicketsPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [preview, setPreview] = useState("");
+  const [filter, setFilter] = useState<Filter>("active");
+  const [q, setQ] = useState("");
 
   useEffect(() => {
     if (!active) return;
@@ -83,94 +94,176 @@ export default function TicketsPage() {
     try {
       const r = await api.requestRemediation({
         ticket_id: active.id, asset_ip: ip, action_type: action, params,
-        requested_by: session?.user.id || "",
       });
       setPreview(r.preview || "");
-      setMsg("Dry-run created. An admin can now approve it with 2FA on the Remediation page.");
+      setMsg("Dry-run + Fix Impact Preview created. An admin can now review and approve it with 2FA on the Remediation page.");
     } catch (e: any) {
       setMsg(`Refused: ${e.message}`);
     } finally { setBusy(false); }
   }
 
+  const counts = {
+    active: rows.filter((t) => ACTIVE(t.status)).length,
+    overdue: rows.filter((t) => ACTIVE(t.status) && (t.status === "escalated" || slaLeft(t.sla_due_at).late)).length,
+    done: rows.filter((t) => !ACTIVE(t.status)).length,
+    all: rows.length,
+  };
+  const shown = rows.filter((t) => {
+    const okF = filter === "all" ? true
+      : filter === "done" ? !ACTIVE(t.status)
+      : filter === "overdue" ? ACTIVE(t.status) && (t.status === "escalated" || slaLeft(t.sla_due_at).late)
+      : ACTIVE(t.status);
+    return okF && (!q || String(t.title).toLowerCase().includes(q.toLowerCase()));
+  });
+
+  const okMsg = msg && !msg.startsWith("Refused") && !msg.startsWith("This ticket");
+
   return (
     <div>
-      <Topbar title="Tickets & SLA" />
-      <div className="p-6 space-y-4">
+      <Topbar title="Tickets" />
+      <div className="p-4 sm:p-6 space-y-5">
         <ConfigNotice />
-        <div className="grid xl:grid-cols-3 gap-4">
-          <div className="card p-0 overflow-hidden xl:col-span-2">
-            <table className="w-full">
-              <thead className="bg-panel2">
-                <tr>
-                  <th className="th">Title</th><th className="th">Severity</th><th className="th">Status</th>
-                  <th className="th">SLA</th><th className="th">Suggested fix</th><th className="th"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((t) => {
-                  const sla = slaLeft(t.sla_due_at);
-                  return (
-                    <tr key={t.id} className={`hover:bg-panel2/50 ${active?.id === t.id ? "bg-panel2/60" : ""}`}>
-                      <td className="td">{t.title}{t.escalated && <span className="ml-2 badge bg-critical/20 text-critical border border-critical/40">escalated</span>}</td>
-                      <td className="td"><SeverityBadge level={t.severity} /></td>
-                      <td className="td"><span className={`badge ${STATUS_CLS[t.status] || STATUS_CLS.open}`}>{t.status}</span></td>
-                      <td className={`td text-sm ${sla.cls}`}>{sla.text}</td>
-                      <td className="td font-mono text-xs">{describe(t.suggested_action)}</td>
-                      <td className="td">
-                        {!["resolved", "rejected"].includes(t.status) && (
-                          <button className="btn" onClick={() => setActive(t)}><Wand2 size={14} /> Fix</button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {!rows.length && <Empty msg="No tickets yet. They are created automatically after each scan." />}
-          </div>
-
-          <div className="card">
-            {active ? (
-              <>
-                <div className="text-sm font-semibold mb-1">Plan a fix</div>
-                <div className="text-xs text-muted mb-3">{active.title} — {ipOf[active.asset_id] || "?"}</div>
-                {active.suggested_action?.reason && (
-                  <div className="text-xs mb-3 p-2 rounded-lg bg-accent/10 border border-accent/30">
-                    <b>Auto-suggested:</b> {active.suggested_action.reason}
-                  </div>
-                )}
-                <div className="flex gap-2 mb-2">
-                  <select className="bg-panel2 border border-edge rounded-lg px-2 py-2 text-sm flex-1"
-                    value={action} onChange={(e) => { setAction(e.target.value); setValue(""); }}>
-                    {ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-                  </select>
-                  <input className="bg-panel2 border border-edge rounded-lg px-3 py-2 text-sm w-32"
-                    placeholder={PARAM_OF[action]} value={value} onChange={(e) => setValue(e.target.value)} />
-                </div>
-                <div className="flex items-center gap-2 mb-2 text-xs text-muted">
-                  Target OS
-                  <select className="bg-panel2 border border-edge rounded-lg px-2 py-1 text-sm"
-                    value={targetOs} onChange={(e) => setTargetOs(e.target.value)}>
-                    <option value="auto">auto (from scan)</option>
-                    <option value="linux">linux</option>
-                    <option value="windows">windows</option>
-                  </select>
-                </div>
-                <button className="btn btn-primary w-full" onClick={planFix} disabled={busy || !value}>
-                  {busy ? "Planning…" : "Create dry-run"}
-                </button>
-                {preview && (
-                  <pre className="mt-3 bg-base border border-edge rounded-lg p-3 text-xs overflow-auto max-h-56 whitespace-pre-wrap">{preview}</pre>
-                )}
-                {msg && (
-                  <div className="mt-3 text-sm text-muted">
-                    {msg} {preview && <Link className="text-accent underline" href="/remediation">Open Remediation →</Link>}
-                  </div>
-                )}
-              </>
-            ) : (
-              <Empty msg="Pick a ticket and press Fix. The agent pre-fills the right playbook." />
+        <div className="grid xl:grid-cols-[minmax(0,1fr)_350px] gap-5 items-start">
+          <Section flush title="Work queue" sub="Opened automatically after each scan. Each one has a deadline and a suggested fix.">
+            <div className="flex flex-wrap items-center gap-3 px-5 pb-4">
+              <Segmented<Filter> label="Show tickets" value={filter} onChange={setFilter} options={[
+                { value: "active", label: "To do", count: counts.active },
+                { value: "overdue", label: "Overdue", count: counts.overdue },
+                { value: "done", label: "Closed", count: counts.done },
+                { value: "all", label: "All", count: counts.all },
+              ]} />
+              <div className="relative ml-auto">
+                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                <input className="input w-56 pl-9" placeholder="Search tickets" aria-label="Search tickets"
+                  value={q} onChange={(e) => setQ(e.target.value)} />
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th className="th">Ticket</th><th className="th">Severity</th>
+                    <th className="th">Status and <Term k="sla">deadline</Term></th>
+                    <th className="th"><Term k="playbook">Suggested fix</Term></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((t) => {
+                    const sla = slaLeft(t.sla_due_at);
+                    const tt = splitTitle(String(t.title || ""));
+                    const closed = !ACTIVE(t.status);
+                    return (
+                      <tr key={t.id} className={`row-hover ${active?.id === t.id ? "row-active" : ""}`}>
+                        <td className="td min-w-[230px]">
+                          <div className="font-medium text-ink leading-snug">{tt.main}</div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {tt.ip && <span className="ident text-xs text-muted">{tt.ip}</span>}
+                            {tt.kev && <Badge tone="critical">KEV</Badge>}
+                            {tt.unconfirmed && <Badge title="Check the installed version on the host first">Unconfirmed</Badge>}
+                            {t.escalated && <Badge tone="critical"><AlertTriangle size={11} /> Escalated</Badge>}
+                          </div>
+                        </td>
+                        <td className="td"><SeverityBadge level={t.severity} /></td>
+                        <td className="td whitespace-nowrap">
+                          <StatusBadge map={TICKET_STATUS} status={t.status} />
+                          {!closed && (
+                            <div className={`mt-1 text-xs flex items-center gap-1 ${sla.cls === "text-ink/80" ? "text-muted" : sla.cls + " font-medium"}`}>
+                              <Clock size={12} />{sla.text}
+                            </div>
+                          )}
+                        </td>
+                        <td className="td">
+                          <div className="text-sm whitespace-nowrap">{describe(t.suggested_action)}</div>
+                          {!closed && (
+                            <button className={`btn btn-sm mt-1.5 ${active?.id === t.id ? "btn-primary" : ""}`} onClick={() => setActive(t)}>
+                              <Wand2 size={14} /> Plan fix
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {!shown.length && (
+              <Empty msg={rows.length ? "No tickets in this view" : "No tickets yet"}
+                hint={rows.length ? "Pick another tab above." : "They are created automatically after each scan."} />
             )}
+          </Section>
+
+          <div className="xl:sticky xl:top-[88px]">
+            <Section title="Plan a fix"
+              sub={active ? undefined : "Pick a ticket and press Plan fix. The suggested playbook is filled in for you."}
+              actions={active ? (
+                <button className="btn btn-ghost btn-sm" onClick={() => setActive(null)} aria-label="Close"><X size={15} /></button>
+              ) : undefined}>
+              {active ? (
+                <div className="space-y-4">
+                  <div className="rounded-ctl border border-edge bg-panel2 px-3 py-2.5">
+                    <div className="text-sm font-medium leading-snug">{splitTitle(String(active.title)).main}</div>
+                    <div className="ident text-xs text-muted mt-0.5">{ipOf[active.asset_id]?.split("/")[0] || "no IP"}</div>
+                  </div>
+                  {active.suggested_action?.reason && (
+                    <Note tone="accent" title="Suggested by Mini-SOAR">{active.suggested_action.reason}</Note>
+                  )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="label" htmlFor="fx-action">Action</label>
+                      <select id="fx-action" className="select w-full"
+                        value={action} onChange={(e) => { setAction(e.target.value); setValue(""); }}>
+                        {ACTIONS.map((a) => <option key={a} value={a}>{ACTION_LABEL[a]}</option>)}
+                      </select>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="label" htmlFor="fx-value">{PARAM_LABEL[action]}</label>
+                      <input id="fx-value" className="input w-full font-mono"
+                        placeholder={PARAM_HINT[action]} value={value} onChange={(e) => setValue(e.target.value)} />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="label" htmlFor="fx-os">Target operating system</label>
+                      <select id="fx-os" className="select w-full"
+                        value={targetOs} onChange={(e) => setTargetOs(e.target.value)}>
+                        <option value="auto">Detect from the scan</option>
+                        <option value="linux">Linux</option>
+                        <option value="windows">Windows</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button className="btn btn-primary w-full" onClick={planFix} disabled={busy || !value}>
+                    {busy ? "Preparing…" : "Create dry-run"}
+                  </button>
+                  <p className="hint -mt-2">
+                    Nothing runs yet. This prepares the commands and a <Term k="dryrun">dry-run</Term> for an admin to approve.
+                  </p>
+                  {preview && (
+                    <div>
+                      <div className="text-xs font-semibold text-muted mb-1">Commands that would run</div>
+                      <pre className="codebox max-h-56">{preview}</pre>
+                    </div>
+                  )}
+                  {msg && (
+                    <div className={`text-sm ${okMsg ? "text-ink/90" : "text-critical"}`} role="status">
+                      {msg}
+                      {preview && (
+                        <Link className="mt-2 flex items-center gap-1.5 font-semibold text-accent-ink hover:underline" href="/remediation">
+                          Open Remediation to approve <ArrowRight size={14} />
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <ol className="space-y-3 text-sm">
+                  {["Plan fix on a ticket", "Create the dry-run", "Admin approves with 2FA", "Engine runs it, checks it, undoes it if it failed"].map((s, i) => (
+                    <li key={s} className="flex gap-3 items-start">
+                      <span className="h-6 w-6 shrink-0 rounded-full border border-edge bg-panel2 text-xs font-bold flex items-center justify-center">{i + 1}</span>
+                      <span className="text-ink/85 pt-0.5">{s}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </Section>
           </div>
         </div>
       </div>

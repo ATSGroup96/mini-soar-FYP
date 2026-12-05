@@ -59,7 +59,7 @@ if [ "${1:-}" = "update" ]; then
   docker compose build || { bad "build failed"; exit 1; }
 fi
 
-docker compose up -d >/dev/null 2>&1 && ok "containers started" || { bad "docker compose up failed"; exit 1; }
+docker compose up -d --remove-orphans >/dev/null 2>&1 && ok "containers started" || { bad "docker compose up failed"; exit 1; }
 
 for i in $(seq 1 20); do
   curl -sf http://localhost:8000/health >/dev/null && break; sleep 1
@@ -69,11 +69,13 @@ curl -sf http://localhost:8000/health >/dev/null && ok "API healthy" || bad "API
 if [ -n "$TARGET" ]; then
   ping -c1 -W2 "${TARGET%%/*}" >/dev/null 2>&1 && ok "target $TARGET reachable" || bad "target $TARGET not reachable (is the VM on?)"
 fi
-docker compose run --rm scanner show-scope 2>/dev/null | head -8
+docker compose run --rm scanner show-scope 2>/dev/null | head -10
 
 if [ "${1:-}" = "update" ]; then
   echo "-- syncing CVEs for the software found in the lab"
-  docker compose run --rm --entrypoint python api -m intel.cli sync-cpe
+  docker compose run --rm --entrypoint python api -m intel.cli sync-lab || true
+  echo "-- ML risk model (trained once, about a minute)"
+  docker compose run --rm --entrypoint python api -m ml.train --if-missing || true
 fi
 
 if [ "${1:-}" = "scan" ] || [ "${1:-}" = "update" ]; then

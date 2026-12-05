@@ -2,10 +2,11 @@
   Mini-SOAR on WINDOWS WITHOUT DOCKER  (.env: NETWORK_MODE=native)
 
   Full scan like on Kali: ARP discovery + MAC address, SYN scan, nmap OS
-  detection, real attacker IPs on the honeypot. Everything runs as normal
+  detection. Everything runs as normal
   Windows processes (Administrator), no Docker Desktop.
 
   Install once (all free):  Python 3.11, Nmap for Windows (with Npcap), Node.js 20 LTS
+  (Nuclei and NetExec are downloaded by ".\run.bat update" into tools\)
   Guide: docs\WINDOWS_NATIVE.md
 
   .\run.bat                        start everything + health check
@@ -13,8 +14,11 @@
   .\run.bat update                 after new code: install packages, rebuild dashboard, sync CVEs, scan
   .\run.bat enroll <ip> [admin]    prepare a lab host for auto-fix (asks its admin password once)
   .\run.bat check  <ip>            test if a host is ready for auto-fix (changes nothing)
-  .\run.bat logs [service]         live log: api (default), soar, honeypot, dashboard
+  .\run.bat logs [service]         live log: api (default), soar, dashboard
   .\run.bat stop                   stop everything
+  .\run.bat test                   run the automated test suite (tests\)
+  .\run.bat train                  train the ML risk model again
+  .\run.bat totp-reset <email>     remove a user's 2FA so they can enrol again
 
   start.ps1 / run.bat call this script automatically when .env says NETWORK_MODE=native.
 #>
@@ -33,7 +37,9 @@ $LogDir   = Join-Path $Root "logs"
 $PidDir   = Join-Path $Root "data\pids"
 $Dash     = Join-Path $Root "dashboard"
 $DashOut  = Join-Path $Dash ".next\standalone"
-$Services = @("api", "soar", "honeypot", "dashboard")
+$Services = @("api", "soar", "dashboard")
+# removed services: "stop" still ends a copy left running by an older version
+$LegacyServices = @("honeypot")
 
 function Ok($m)   { Write-Host "  [OK] $m" -ForegroundColor Green }
 function Bad($m)  { Write-Host "  [X]  $m" -ForegroundColor Red }
@@ -72,8 +78,20 @@ function Get-SvcPid($name) {
   return $null
 }
 
+function Stop-StrayDashboard {
+  # A dashboard started by an older launcher (through npm.cmd) saved the PID of a
+  # cmd window, so it could not be stopped and kept port 3000 busy. Stop any
+  # node.exe running from THIS project's dashboard folder.
+  Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and ($_.CommandLine.IndexOf($Dash, [StringComparison]::OrdinalIgnoreCase) -ge 0) } |
+    ForEach-Object {
+      & taskkill /PID $_.ProcessId /T /F *> $null
+      Ok "leftover dashboard process $($_.ProcessId) stopped"
+    }
+}
+
 function Stop-All {
-  foreach ($s in $Services) {
+  foreach ($s in ($Services + $LegacyServices)) {
     $procId = Get-SvcPid $s
     if ($procId) {
       # /T = the whole tree (the .venv python.exe starts the real python as a child)
@@ -82,6 +100,7 @@ function Stop-All {
     }
     Remove-Item (Join-Path $PidDir "$s.pid") -Force -ErrorAction SilentlyContinue
   }
+  Stop-StrayDashboard
 }
 
 function Read-DotEnv {
@@ -178,10 +197,129 @@ if (($Command -eq "update") -or -not (Test-Path $Py) -or -not (Test-Path $DepsMa
   if ($LASTEXITCODE -ne 0) { Bad "PyTorch install failed (internet?)"; exit 1 }
   & $Py -m pip install -r requirements.txt
   if ($LASTEXITCODE -ne 0) { Bad "Python packages install failed"; exit 1 }
+  # optional package (web push): a failure here must not stop the launcher
+  & $Py -m pip install -r requirements-push.txt --quiet
+  if ($LASTEXITCODE -ne 0) { Warn "pywebpush not installed: push notifications stay off (everything else works)" }
   Set-Content -Path $DepsMark -Value (Get-Date -Format s)
   Ok "Python packages installed"
 }
 $env:PYTHONUNBUFFERED = "1"
+
+# --- scan tools: Nuclei + NetExec (optional; the scan works without them) --------
+$ToolDir = Join-Path $Root "tools"
+function Get-GithubAsset($repo, $pattern, $dest) {
+  # newest release of github.com/<repo> that HAS a file matching $pattern
+  # (the very latest release does not always carry a Windows build)
+  try {
+    $rels = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "mini-soar" } `
+              "https://api.github.com/repos/$repo/releases?per_page=15"
+    $asset = $null; $tag = ""
+    foreach ($rel in $rels) {
+      if ($rel.draft) { continue }
+      $asset = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+      if ($asset) { $tag = $rel.tag_name; break }
+    }
+    if (-not $asset) { Warn "$repo : no recent release has a file matching '$pattern'"; return $false }
+    Write-Host "   $repo $tag : $($asset.name)"
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    $file = Join-Path $env:TEMP $asset.name
+    Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $file
+    if ($file -match "\.zip$") { Expand-Archive -Path $file -DestinationPath $dest -Force }
+    else { Copy-Item $file $dest -Force }
+    Remove-Item $file -Force -ErrorAction SilentlyContinue
+    return $true
+  } catch { Warn "$repo download failed: $($_.Exception.Message)"; return $false }
+}
+function Install-NetExecPip($dest) {
+  # no Windows build in the recent releases: install NetExec from source into its
+  # own environment (tools\netexec\venv), separate from the engine's .venv.
+  # NetExec pulls some of its packages from git, so git must be installed.
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Warn "NetExec from source needs git (https://git-scm.com/download/win). Install git and run .\run.bat update again."
+    return $false
+  }
+  $venv = Join-Path $dest "venv"
+  Write-Host "-- installing NetExec from source into tools\netexec\venv (a few minutes)"
+  try {
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    & $Py -m venv $venv | Out-Host
+    $vpy = Join-Path $venv "Scripts\python.exe"
+    & $vpy -m pip install --quiet --upgrade pip | Out-Host
+    & $vpy -m pip install --quiet "git+https://github.com/Pennyw0rth/NetExec" | Out-Host
+    return ($LASTEXITCODE -eq 0)
+  } catch { Warn "NetExec install failed: $($_.Exception.Message)"; return $false }
+}
+function Find-Tool($envName, $names, $folder) {
+  $envs = Read-DotEnv
+  if ($envs.ContainsKey($envName) -and $envs[$envName] -and (Test-Path $envs[$envName])) { return $envs[$envName] }
+  foreach ($n in $names) {
+    $c = Get-Command $n -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+  }
+  if (Test-Path $folder) {
+    $f = Get-ChildItem -Path $folder -Recurse -File -ErrorAction SilentlyContinue |
+         Where-Object { $names -contains $_.Name } | Select-Object -First 1
+    if ($f) { return $f.FullName }
+  }
+  return $null
+}
+$nucleiExe = Find-Tool "NUCLEI_PATH" @("nuclei.exe") (Join-Path $ToolDir "nuclei")
+if (-not $nucleiExe -and $Command -eq "update") {
+  Write-Host "-- downloading Nuclei (template checks: misconfigurations, exposed panels, default logins)"
+  if (Get-GithubAsset "projectdiscovery/nuclei" "windows_amd64\.zip$" (Join-Path $ToolDir "nuclei")) {
+    $nucleiExe = Find-Tool "NUCLEI_PATH" @("nuclei.exe") (Join-Path $ToolDir "nuclei")
+  }
+}
+if ($nucleiExe) {
+  $env:NUCLEI_PATH = $nucleiExe
+  # templates live in the project (tools\nuclei-templates). No -duc here:
+  # -duc (disable update check) also stops Nuclei from downloading templates.
+  $tdir = Join-Path $ToolDir "nuclei-templates"
+  if ($Command -eq "update") {
+    Write-Host "-- downloading / updating Nuclei templates into $tdir"
+    $tu = (& $nucleiExe -update-templates -ud $tdir -nc 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+      Warn "Nuclei templates update failed: $((($tu -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 2) -join ' / ')"
+    }
+  }
+  # without templates Nuclei exits at once ("no templates provided") and checks nothing
+  $hasTpl = @(Get-ChildItem -Path $tdir -Recurse -Filter *.yaml -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0
+  if (-not $hasTpl) {
+    $old = Join-Path $env:USERPROFILE "nuclei-templates"
+    if (@(Get-ChildItem -Path $old -Recurse -Filter *.yaml -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0) {
+      $tdir = $old; $hasTpl = $true
+    }
+  }
+  if ($hasTpl) {
+    $env:NUCLEI_TEMPLATES = $tdir
+    Ok "Nuclei templates: $tdir"
+  } else {
+    Warn "Nuclei templates not found: Nuclei checks will not run (.\run.bat update downloads them)"
+  }
+  Ok "Nuclei: $nucleiExe"
+} else { Warn "Nuclei not installed: its checks are skipped (.\run.bat update downloads it)" }
+
+$nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
+if (-not $nxcExe -and $Command -eq "update") {
+  Write-Host "-- downloading NetExec (read-only SMB / RDP / WinRM checks)"
+  if (Get-GithubAsset "Pennyw0rth/NetExec" "(?i)windows" (Join-Path $ToolDir "netexec")) {
+    $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
+    if (-not $nxcExe) {
+      # a single .exe with the platform in its name, e.g. nxc-windows-latest.exe
+      $f = Get-ChildItem -Path (Join-Path $ToolDir "netexec") -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue |
+           Where-Object { $_.Name -match '^(nxc|netexec)' } | Select-Object -First 1
+      if ($f) { $nxcExe = $f.FullName }
+    }
+    if (-not $nxcExe) {
+      Warn "NetExec was downloaded but the .exe is gone: Windows Defender probably removed it (see Windows Security > Protection history)."
+    }
+  }
+  if (-not $nxcExe -and (Install-NetExecPip (Join-Path $ToolDir "netexec"))) {
+    $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
+  }
+}
+if ($nxcExe) { $env:NETEXEC_PATH = $nxcExe; Ok "NetExec: $nxcExe" }
+else { Warn "NetExec not installed: SMB / RDP / WinRM checks are skipped (.\run.bat update downloads it)" }
 
 # --- enroll / check a target -------------------------------------------------
 if ($Command -eq "enroll" -or $Command -eq "check") {
@@ -195,6 +333,23 @@ if ($Command -eq "enroll" -or $Command -eq "check") {
   if ($Command -eq "check") { & $Py -m soar.enroll $Arg1 --check-only }
   elseif ($Arg2)            { & $Py -m soar.enroll $Arg1 --admin-user $Arg2 }
   else                      { & $Py -m soar.enroll $Arg1 }
+  exit $LASTEXITCODE
+}
+
+# --- one-off tools (no services needed) ---------------------------------------
+if ($Command -eq "test") {
+  & $Py -c "import pytest" 2>$null
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "-- installing the test tools (pytest)"
+    & $Py -m pip install -r requirements-dev.txt --quiet
+  }
+  & $Py -m pytest
+  exit $LASTEXITCODE
+}
+if ($Command -eq "train") { & $Py -m ml.train; exit $LASTEXITCODE }
+if ($Command -eq "totp-reset") {
+  if (-not $Arg1) { Write-Host "usage: .\run.bat totp-reset <email>"; exit 1 }
+  & $Py -m soar.totp_2fa reset $Arg1
   exit $LASTEXITCODE
 }
 
@@ -246,16 +401,20 @@ function Start-PySvc($name, [string[]]$modArgs) {
 
 Start-PySvc "api"      @("uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000")
 Start-PySvc "soar"     @("soar.worker")
-Start-PySvc "honeypot" @("honeypot.run")
 
 if (Get-SvcPid "dashboard") { Ok "dashboard already running" }
 elseif ($DevMode) {
+  Stop-StrayDashboard
+  # run Next.js with node directly (not through npm.cmd): then the saved PID is
+  # the dashboard itself, so "run.bat stop" can stop it
+  $NextBin = Join-Path $Dash "node_modules\next\dist\bin\next"
+  if (-not (Test-Path $NextBin)) { Bad "Next.js not installed in dashboard\node_modules: run .\run.bat update"; exit 1 }
   $envs = Read-DotEnv
   foreach ($k in @("NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "NEXT_PUBLIC_API_URL", "NEXT_PUBLIC_VAPID_PUBLIC_KEY")) {
     if ($envs.ContainsKey($k) -and $envs[$k]) { Set-Item -Path "env:$k" -Value $envs[$k] }
   }
   $env:NEXT_TELEMETRY_DISABLED = "1"; $env:NODE_ENV = "development"
-  $p = Start-Process -FilePath "npm.cmd" -ArgumentList @("run", "dev", "--", "-H", "0.0.0.0", "-p", "3000") `
+  $p = Start-Process -FilePath "node" -ArgumentList @("`"$NextBin`"", "dev", "-H", "0.0.0.0", "-p", "3000") `
          -WorkingDirectory $Dash -WindowStyle Hidden `
          -RedirectStandardOutput (Join-Path $LogDir "dashboard.log") `
          -RedirectStandardError (Join-Path $LogDir "dashboard.err.log") -PassThru
@@ -263,6 +422,7 @@ elseif ($DevMode) {
   Ok "dashboard started in DEV mode (log: logs\dashboard.log)"
 }
 else {
+  Stop-StrayDashboard
   $env:HOSTNAME = "0.0.0.0"; $env:PORT = "3000"; $env:NODE_ENV = "production"
   $p = Start-Process -FilePath "node" -ArgumentList "server.js" -WorkingDirectory $DashOut -WindowStyle Hidden `
          -RedirectStandardOutput (Join-Path $LogDir "dashboard.log") `
@@ -278,20 +438,34 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 if ($healthy) { Ok "API healthy" } else { Bad "API not answering (.\run.bat logs api)" }
 
-& $Py -m scanner.cli show-scope | Select-Object -First 9
+& $Py -m scanner.cli show-scope | Select-Object -First 11
 
-if ($Command -eq "update") {
-  Write-Host "-- syncing CVEs for the software found in the lab"
-  & $Py -m intel.cli sync-cpe
-}
-
-if ($Command -eq "scan" -or $Command -eq "update") {
+function Invoke-Scan {
   if ($Arg1) {
     Write-Host "-- scanning $Arg1"
     & $Py -m scanner.cli scan --targets $Arg1
   } else {
     Write-Host "-- scanning the whole authorized scope (a few minutes)"
     & $Py -m scanner.cli scan
+  }
+}
+
+if ($Command -eq "update") {
+  Write-Host "-- syncing CVE data: CISA KEV, EPSS, and CVEs for the software found in the lab"
+  & $Py -m intel.cli sync-lab
+  Write-Host "-- ML risk model (trained once, about a minute)"
+  & $Py -m ml.train --if-missing
+}
+
+if ($Command -eq "scan" -or $Command -eq "update") {
+  Invoke-Scan
+  if ($Command -eq "update") {
+    # software seen for the first time has no CVE data yet: fetch it, scan again
+    & $Py -m intel.cli sync-new
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host "-- new CVE data arrived for software found by the scan: scanning once more"
+      Invoke-Scan
+    }
   }
 }
 
