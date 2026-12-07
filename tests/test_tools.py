@@ -49,6 +49,8 @@ def test_command_is_non_intrusive():
         assert flag in cmd
     etags = cmd[cmd.index("-etags") + 1].split(",")
     assert {"dos", "fuzz", "intrusive", "osint", "brute-force"} <= set(etags)
+    # no exploit-style checks (proposal: non-intrusive only)
+    assert {"rce", "sqli", "lfi", "rfi", "traversal", "file-upload"} <= set(etags)
     assert "default-login" in cmd[cmd.index("-tags") + 1]
 
 

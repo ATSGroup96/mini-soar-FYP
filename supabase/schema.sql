@@ -594,3 +594,12 @@ exception when duplicate_object then null; end $$;
 do $$ begin
   alter publication supabase_realtime add table public.services;
 exception when duplicate_object then null; end $$;
+
+-- =============================================================================
+-- v15 (migration 007): MAC-address change detection.
+-- A database created before v15 still has the old 4-kind check on
+-- asset_changes; replace it so "mac_changed" rows are accepted. Safe to re-run.
+-- =============================================================================
+alter table public.asset_changes drop constraint if exists asset_changes_kind_check;
+alter table public.asset_changes add constraint asset_changes_kind_check
+  check (kind in ('new_asset','port_opened','port_closed','version_changed','mac_changed'));

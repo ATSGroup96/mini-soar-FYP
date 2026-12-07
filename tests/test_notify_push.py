@@ -172,7 +172,7 @@ def test_service_runner_writes_log(tmp_path, monkeypatch):
 
 # ---- project hygiene ---------------------------------------------------------
 PY_FILES = [p for p in ROOT.rglob("*.py")
-            if not {".venv", "node_modules", ".next", ".git"} & set(p.parts)]
+            if not {".venv", "node_modules", ".next", ".git", "tools"} & set(p.parts)]
 
 
 def test_every_python_file_compiles():

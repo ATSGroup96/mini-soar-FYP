@@ -48,6 +48,19 @@ def _extract_cvss(metrics: dict):
     return None, None
 
 
+def _extract_cwe(cve: dict):
+    """Main weakness type (CWE id) of a CVE, e.g. "CWE-787" (None if NVD gives none).
+    NVD's own "Primary" entry wins over a vendor's "Secondary" one."""
+    best = None
+    for w in cve.get("weaknesses", []):
+        for d in w.get("description", []):
+            if d.get("lang") == "en" and d.get("value"):
+                if w.get("type") == "Primary":
+                    return d["value"]
+                best = best or d["value"]
+    return best
+
+
 def _parse_cpe23(cpe23: str):
     parts = cpe23.split(":")
     vendor = parts[3] if len(parts) > 3 else ""
@@ -87,9 +100,9 @@ def _store(conn, vulns) -> int:
                 break
         conn.execute(
             "insert or replace into cves(cve_id,cvss_score,cvss_vector,severity,"
-            "description,published,last_modified) values(?,?,?,?,?,?,?)",
+            "description,published,last_modified,cwe) values(?,?,?,?,?,?,?,?)",
             (cid, score, vector, _severity_from_cvss(score), desc,
-             cve.get("published"), cve.get("lastModified")))
+             cve.get("published"), cve.get("lastModified"), _extract_cwe(cve)))
         conn.execute("delete from cpe_match where cve_id=?", (cid,))
         for cfg in cve.get("configurations", []):
             for node in cfg.get("nodes", []):

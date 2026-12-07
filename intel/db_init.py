@@ -2,9 +2,10 @@
 Initialize the offline intelligence SQLite database.
 
 Tables:
-  cves        — CVE id, CVSS, description, published, CPE match strings
+  cves        — CVE id, CVSS, description, published, CWE (weakness type)
   cpe_match   — normalized (vendor, product, version range) -> cve_id
   epss        — cve_id -> probability + percentile
+  epss_history — EPSS on past dates (snapshot, cve_id) for ML training
   kev         — CISA Known Exploited Vulnerabilities
   meta        — last-sync timestamps per feed
 """
@@ -21,7 +22,8 @@ create table if not exists cves (
     severity      text,
     description   text,
     published     text,
-    last_modified text
+    last_modified text,
+    cwe           text            -- weakness type, e.g. "CWE-787"
 );
 
 create table if not exists cpe_match (
@@ -48,6 +50,15 @@ create table if not exists epss (
     percentile real
 );
 
+create table if not exists epss_history (
+    snapshot   text not null,  -- date of the EPSS file, e.g. "2022-01-01"
+    cve_id     text not null,
+    epss       real,
+    percentile real,
+    model      text,           -- EPSS model version written in the file
+    primary key (snapshot, cve_id)
+);
+
 create table if not exists kev (
     cve_id       text primary key,
     vendor       text,
@@ -70,6 +81,7 @@ create table if not exists meta (
 _ADDED_COLUMNS = [
     ("cpe_match", "version_start_excl", "integer not null default 0"),
     ("cpe_match", "version_end_excl", "integer not null default 0"),
+    ("cves", "cwe", "text"),
 ]
 
 

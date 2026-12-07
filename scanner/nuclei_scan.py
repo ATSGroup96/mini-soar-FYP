@@ -10,6 +10,10 @@ Non-intrusive by construction (proposal: "assessment tools are used in their
 non-intrusive check modes only"):
   * only templates with the tags below run; dos / fuzz / intrusive / OSINT /
     brute-force templates are excluded even if a tag matches
+  * no exploit-style checks: templates that prove a flaw by running code or
+    reading files on the target (rce, sqli, lfi, rfi, traversal, xxe, ssti,
+    injection, deserialization, file-upload) are excluded too. Example:
+    CVE-2012-1823 sent PHP code (echo md5) to the target to confirm it.
   * no interactsh (-ni): no out-of-band callbacks to servers outside the lab
   * no redirects (-dr): a web page can never send Nuclei to another host
   * no update check (-duc), rate-limited, short timeouts, one host at a time
@@ -35,7 +39,8 @@ from common.audit import log_event
 from common import syslog_logger as slog
 
 RUN_TAGS = "misconfig,exposure,panel,default-login,unauth,cve,network"
-EXCLUDE_TAGS = "dos,fuzz,fuzzing,intrusive,osint,brute-force,bruteforce,headless"
+EXCLUDE_TAGS = ("dos,fuzz,fuzzing,intrusive,osint,brute-force,bruteforce,headless,"
+                "rce,sqli,lfi,rfi,xxe,ssti,injection,deserialization,file-upload,traversal")
 SEVERITIES = "low,medium,high,critical"
 # exposed admin panels are reported by Nuclei as "info"; keep only those
 INFO_TAGS_KEPT = {"panel", "default-login", "exposure", "misconfig"}

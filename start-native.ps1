@@ -255,9 +255,33 @@ if ($nucleiExe) {
 
 $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
 if (-not $nxcExe -and $Command -eq "update") {
-  Write-Host "-- downloading NetExec (read-only SMB / RDP / WinRM checks)"
-  if (Get-GithubAsset "Pennyw0rth/NetExec" "(?i)windows" (Join-Path $ToolDir "netexec")) {
-    $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") (Join-Path $ToolDir "netexec")
+  # NetExec no longer ships a Windows .exe in its releases, so it is installed the
+  # official way (pip from GitHub) into its OWN environment tools\netexec, apart
+  # from .venv (same idea as /opt/netexec in the Docker image). Read-only use only.
+  Write-Host "-- installing NetExec (read-only SMB / RDP / WinRM checks)"
+  $nxcDir = Join-Path $ToolDir "netexec"
+  $nxcPy  = Join-Path $nxcDir "Scripts\python.exe"
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Warn "Git not found: install Git for Windows (https://git-scm.com), then run .\run.bat update again"
+  } else {
+    if (-not (Test-Path $nxcPy)) {
+      $bp = Find-BasePython
+      if ($bp) { $bpArgs = @($bp | Select-Object -Skip 1); & $bp[0] @bpArgs -m venv $nxcDir }
+    }
+    if (Test-Path $nxcPy) {
+      # pip downloads and builds in tools\netexec\_build instead of %TEMP%, so a
+      # Defender exclusion is only needed for tools\netexec (not the whole Temp)
+      $nxcBuild = Join-Path $nxcDir "_build"
+      New-Item -ItemType Directory -Force -Path $nxcBuild | Out-Null
+      $oldTmp = $env:TMP; $oldTemp = $env:TEMP
+      $env:TMP = $nxcBuild; $env:TEMP = $nxcBuild
+      & $nxcPy -m pip install --upgrade pip --quiet
+      & $nxcPy -m pip install --quiet "git+https://github.com/Pennyw0rth/NetExec"
+      $nxcRc = $LASTEXITCODE
+      $env:TMP = $oldTmp; $env:TEMP = $oldTemp
+      if ($nxcRc -ne 0) { Warn "NetExec install failed: see docs - C++ Build Tools + Defender exclusion for tools\netexec" }
+      $nxcExe = Find-Tool "NETEXEC_PATH" @("nxc.exe", "netexec.exe") $nxcDir
+    } else { Warn "could not create tools\netexec (Python 3.11 / 3.12 needed)" }
   }
 }
 if ($nxcExe) { $env:NETEXEC_PATH = $nxcExe; Ok "NetExec: $nxcExe" }
@@ -299,7 +323,7 @@ if ($Command -eq "totp-reset") {
 if ($DevMode) {
   if (($Command -eq "update") -or -not (Test-Path (Join-Path $Dash "node_modules"))) {
     Push-Location $Dash
-    & npm install --no-audit --no-fund
+    & npm install --include=dev --no-audit --no-fund
     $rc = $LASTEXITCODE
     Pop-Location
     if ($rc -ne 0) { Bad "npm install failed (internet?)"; exit 1 }
@@ -315,7 +339,7 @@ elseif (($Command -eq "update") -or -not (Test-Path (Join-Path $DashOut "server.
   }
   $env:NEXT_TELEMETRY_DISABLED = "1"
   Push-Location $Dash
-  & npm install --no-audit --no-fund
+  & npm install --include=dev --no-audit --no-fund
   if ($LASTEXITCODE -ne 0) { Pop-Location; Bad "npm install failed (internet?)"; exit 1 }
   & npm run build
   $rc = $LASTEXITCODE
@@ -373,12 +397,17 @@ else {
   Ok "dashboard started (log: logs\dashboard.log)"
 }
 
-$healthy = $false
-for ($i = 0; $i -lt 60; $i++) {
-  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://localhost:8000/health" | Out-Null; $healthy = $true; break }
-  catch { Start-Sleep 1 }
+# Is the API up? Try for at most 60 s; keep the last error so a failure says WHY.
+$healthy = $false; $lastErr = ""
+$deadline = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $deadline) {
+  try {
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:8000/health" | Out-Null
+    $healthy = $true; break
+  } catch { $lastErr = $_.Exception.Message; Start-Sleep 1 }
 }
-if ($healthy) { Ok "API healthy" } else { Bad "API not answering (.\run.bat logs api)" }
+if ($healthy) { Ok "API healthy" }
+else { Bad "API not answering after 60 s: $lastErr (.\run.bat logs api)" }
 
 & $Py -m scanner.cli show-scope | Select-Object -First 11
 

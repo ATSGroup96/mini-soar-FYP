@@ -71,6 +71,19 @@ def test_store_parses_nvd_record(intel_db):
     assert (m["vendor"], m["product"], m["version_exact"]) == ("vsftpd_project", "vsftpd", "2.3.4")
 
 
+def test_store_saves_primary_cwe(intel_db):
+    item = nvd_item("CVE-2099-0001", 7.5, "cpe:2.3:a:x:y:1.0:*:*:*:*:*:*:*")
+    item["cve"]["weaknesses"] = [
+        {"type": "Secondary", "description": [{"lang": "en", "value": "CWE-20"}]},
+        {"type": "Primary", "description": [{"lang": "en", "value": "CWE-787"}]},
+    ]
+    sync_nvd._store(intel_db, [item])
+    row = intel_db.execute("select cwe from cves where cve_id='CVE-2099-0001'").fetchone()
+    assert row["cwe"] == "CWE-787"                     # Primary wins
+    old = intel_db.execute("select cwe from cves where cve_id='CVE-2011-2523'").fetchone()
+    assert old["cwe"] is None                          # no weaknesses -> empty, no error
+
+
 def test_store_twice_does_not_duplicate(intel_db):
     sync_nvd._store(intel_db, [nvd_item("CVE-2011-2523", 9.8,
                                         "cpe:2.3:a:vsftpd_project:vsftpd:2.3.4:*:*:*:*:*:*:*")])
@@ -331,3 +344,54 @@ def test_cli_stats_and_init(capsys):
     assert cli.main(["stats"]) == 0
     out = capsys.readouterr().out
     assert "never synced" in out and "table cves" in out
+
+
+def test_epss_history_saved_per_date_and_live_table_untouched(monkeypatch):
+    csv = ("#model_version:v2022.01.01,score_date:2022-01-01T00:00:00+0000\n"
+           "cve,epss,percentile\n"
+           "CVE-2011-2523,0.5,0.9\n"
+           "CVE-2017-0144,0.9,0.99\n")
+    urls = []
+
+    def fake_get(url, **k):
+        urls.append(url)
+        return _Resp(content=gzip.compress(csv.encode()))
+    monkeypatch.setattr(sync_epss.requests, "get", fake_get)
+    assert sync_epss.sync_history("2022-01-01") == 2
+    assert "epss_scores-2022-01-01.csv.gz" in urls[0]
+    conn = get_intel_db()
+    row = conn.execute("select * from epss_history where cve_id='CVE-2011-2523'").fetchone()
+    live = conn.execute("select count(*) c from epss").fetchone()["c"]
+    conn.close()
+    assert (row["snapshot"], row["epss"], row["percentile"], row["model"]) == \
+        ("2022-01-01", 0.5, 0.9, "v2022.01.01")
+    assert live == 0
+
+
+def test_epss_history_fills_missing_percentile(monkeypatch):
+    csv = "cve,epss\nCVE-A,0.1\nCVE-B,0.2\nCVE-C,0.3\n"
+    monkeypatch.setattr(sync_epss.requests, "get",
+                        lambda *a, **k: _Resp(content=gzip.compress(csv.encode())))
+    sync_epss.sync_history("2021-06-01")
+    conn = get_intel_db()
+    pct = {r["cve_id"]: r["percentile"] for r in conn.execute("select * from epss_history")}
+    conn.close()
+    assert pct == pytest.approx({"CVE-A": 1 / 3, "CVE-B": 2 / 3, "CVE-C": 1.0})
+
+
+@pytest.mark.parametrize("bad", ["2022-13-45", "abc", "2022/01/01", ""])
+def test_epss_history_refuses_bad_date(bad):
+    with pytest.raises(ValueError):
+        sync_epss.sync_history(bad)
+
+
+def test_epss_history_rerun_replaces_not_doubles(monkeypatch):
+    csv = "cve,epss,percentile\nCVE-1,0.1,0.2\nCVE-2,0.3,0.4\n"
+    monkeypatch.setattr(sync_epss.requests, "get",
+                        lambda *a, **k: _Resp(content=gzip.compress(csv.encode())))
+    sync_epss.sync_history("2023-01-01")
+    sync_epss.sync_history("2023-01-01")
+    conn = get_intel_db()
+    n = conn.execute("select count(*) c from epss_history where snapshot='2023-01-01'").fetchone()["c"]
+    conn.close()
+    assert n == 2
