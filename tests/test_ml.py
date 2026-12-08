@@ -186,3 +186,34 @@ def test_trained_model_is_used_for_cve_and_tool_findings(host):
     st = risk_score.model_status()
     assert st["engine"] == "ml+epss" and st["trained"] and st["metrics"]["blend_w"] == 0.5
     risk_score._load.cache_clear()
+
+
+# ---- KEV band ("KEV first", Shimizu [3]) ---------------------------------------
+def test_confirmed_kev_is_lifted_into_the_top_band():
+    s, reasons = risk_score.score_vector(vec(cvss=5.0, in_kev=1, exploit_likelihood=0.0))
+    assert s == 80.0                                       # raw 44.8 -> floor 80 (grade F)
+    lift = [r for r in reasons if r["feature"] == "kev_band"][0]
+    assert lift["contribution"] == pytest.approx(80.0 - 44.8, abs=0.1)
+    assert "Attacked in the wild" in lift["why"]
+
+
+def test_non_kev_is_kept_below_the_kev_band():
+    s, reasons = risk_score.score_vector(vec(cvss=10, exploit_likelihood=1, has_default_cred=1,
+                                             service_criticality=1, asset_exposure=1))
+    assert s == 79.0                                       # raw 95 -> cap 79
+    cap = [r for r in reasons if r["feature"] == "kev_band"][0]
+    assert cap["contribution"] < 0 and "below the KEV band" in cap["why"]
+
+
+def test_unconfirmed_kev_gets_no_lift():
+    s, _ = risk_score.score_vector(vec(cvss=5.0, in_kev=1, version_confirmed=0))
+    assert s == pytest.approx(min((20 + 12.5 + 20 + 4 + 0.8) * 0.75, 79.0), abs=0.1)
+
+
+def test_any_confirmed_kev_outranks_any_non_kev():
+    worst_kev = risk_score.score_vector(vec(cvss=0, in_kev=1, exploit_likelihood=0,
+                                            service_criticality=0, asset_exposure=0))[0]
+    best_other = risk_score.score_vector(vec(cvss=10, exploit_likelihood=1, has_default_cred=1,
+                                             internet_facing=1, service_criticality=1,
+                                             asset_exposure=1, rogue_asset=1))[0]
+    assert worst_kev > best_other

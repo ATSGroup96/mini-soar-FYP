@@ -185,11 +185,14 @@ def test_protected_port_is_never_suggested_but_its_account_lock_is(host):
 def test_locking_a_default_account_is_rescored(host):
     score_host(host)
     lock = next(r for r in T.rank_fixes([host]) if r["fix"]["type"] == "disable_account")
-    assert lock["removes"]["default_creds"] == 1
-    # the CVE on :22 loses its 'default password works' boost (+18) after re-scoring.
-    # Step E: that CVE also carries exploit-likelihood points now, so the network
-    # drop is a little smaller than before (about 5 points)
-    assert lock["drop"] > 4
+    assert lock["removes"]["default_creds"] == 1 and lock["drop"] > 0
+    # the CVE on :22 loses its 'default password works' boost (+18) after re-scoring;
+    # the CVE on :21 (no default password there) keeps its score
+    before = {v["cve_id"]: v["ml_risk_score"] for v in host["vulnerabilities"]}
+    after_host = T.apply_fix([host], META_IP, lock["fix"])[0]
+    after = {v["cve_id"]: v["ml_risk_score"] for v in after_host["vulnerabilities"]}
+    assert after["CVE-2008-0166"] < before["CVE-2008-0166"] - 15
+    assert after["CVE-2011-2523"] == before["CVE-2011-2523"]
 
 
 def test_importance_changes_which_host_is_fixed_first():

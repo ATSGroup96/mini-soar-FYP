@@ -76,7 +76,7 @@ def test_tickets_opened_for_priority_findings(supa):
     n = ticketing.open_tickets_for_scan([h])
     titles = sorted(t["title"] for t in supa.rows("tickets"))
     # Step E: CVE-2008-0166 (EPSS 0.10, above the 0.088 band of [3], on a service whose
-    # default password works) now scores about 81, above the ticket threshold (70)
+    # default password works) now scores 79 (non-KEV cap), above the ticket threshold (70)
     assert titles == [
         "CVE-2008-0166 on ssh:22 (192.168.56.101)",
         "CVE-2011-2523 on ftp:21 [KEV] (192.168.56.101)",

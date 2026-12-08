@@ -23,6 +23,10 @@ real data:
          +  4 * open-port exposure of the host
          +  6 * rogue (unauthorized) device
   risk   = points * (1.0 if the vulnerable version is confirmed, else 0.75), cut to 0..100
+  KEV band (the "Critical" band of Shimizu [3], "KEV first" of the proposal):
+           on CISA KEV with a confirmed version -> at least 80 (grade F);
+           every other finding                  -> at most 79,
+           so a finding attacked in the wild always ranks above one that is not
 
 The weights are a design choice of this project (as the proposal states); only L is
 learned from data, because no real labelled data exists for the network context.
@@ -50,6 +54,8 @@ WEIGHTS = {"cvss": 40.0, "exploit_likelihood": 25.0, "in_kev": 20.0, "has_defaul
            "service_criticality": 8.0, "internet_facing": 6.0, "asset_exposure": 4.0,
            "rogue_asset": 6.0}
 UNCONFIRMED_FACTOR = 0.75
+KEV_FLOOR = 80.0          # confirmed KEV findings: grade F
+NON_KEV_CAP = 79.0        # everything else stays below the KEV band (79 also when rounded)
 _IDX = {n: i for i, n in enumerate(FEATURE_NAMES)}
 
 
@@ -171,10 +177,16 @@ def formula(vec) -> float:
     return float(min(100.0, max(0.0, sum(t.values()) * conf)))
 
 
+def kev_band(raw: float, in_kev: bool, confirmed: bool) -> float:
+    """Confirmed KEV findings at least KEV_FLOOR, all others at most NON_KEV_CAP."""
+    return max(raw, KEV_FLOOR) if (in_kev and confirmed) else min(raw, NON_KEV_CAP)
+
+
 def score_vector(vec: list[float]) -> tuple[float, list[dict]]:
     """Score + exact reasons: each term's points in the score (top 5, |points| >= 0.5)."""
     t = terms(vec)
     confirmed = float(vec[_IDX["version_confirmed"]]) > 0.5
+    in_kev = float(vec[_IDX["in_kev"]]) > 0.5
     conf = 1.0 if confirmed else UNCONFIRMED_FACTOR
     contribs = [{"feature": n, "contribution": round(p * conf, 1), "why": explain(n, float(vec[_IDX[n]]))}
                 for n, p in t.items() if abs(p * conf) >= 0.5]
@@ -183,8 +195,16 @@ def score_vector(vec: list[float]) -> tuple[float, list[dict]]:
         if drop >= 0.5:
             contribs.append({"feature": "version_confirmed", "contribution": round(-drop, 1),
                              "why": explain("version_confirmed", 0.0)})
+    raw = formula(vec)
+    final = kev_band(raw, in_kev, confirmed)
+    if final - raw >= 0.05:
+        contribs.append({"feature": "kev_band", "contribution": round(final - raw, 1),
+                         "why": "Attacked in the wild (CISA KEV): kept in the top band"})
+    elif raw - final >= 0.05:
+        contribs.append({"feature": "kev_band", "contribution": round(final - raw, 1),
+                         "why": "Not confirmed as attacked (KEV): kept below the KEV band"})
     contribs.sort(key=lambda c: abs(c["contribution"]), reverse=True)
-    return round(formula(vec), 1), contribs[:5]
+    return round(final, 1), contribs[:5]
 
 
 def score_host(host_result: dict) -> dict:
