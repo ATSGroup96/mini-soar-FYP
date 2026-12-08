@@ -1,76 +1,143 @@
 """
-Explainable risk scoring.
+Explainable risk scoring (step E of the ML plan).
 
-Loads the trained MLP and scores each vulnerability 0..100. Explanations are
-produced by ABLATION: for each feature we recompute the score with that feature
-reset to its dataset mean; the drop (or rise) is that feature's contribution.
-This is model-agnostic, deterministic, and easy to defend in a viva.
+Every finding gets a risk score 0..100 from one transparent formula (the explainable
+risk score of the proposal). Its exploit part comes from machine learning trained on
+real data:
 
-If PyTorch or a trained model is unavailable, it falls back to the transparent
-oracle risk function so the platform still produces sensible scores.
+  blend s = w * rank(model score) + (1 - w) * EPSS percentile
+      model: ml/kev_model.py, trained on NVD + EPSS + CISA KEV (ml/train_kev.py),
+      w chosen on the validation year (data/model/kev_meta.json)
+  exploit share L = real attack rate of the band s falls in (top 1 %, 1-5 %, 5-10 %,
+      10-25 %, 25-50 %, 50-100 %) / real attack rate of the top 1 %, measured on the
+      validation year (points_share; isotonic: a lower band never gets more); this keeps
+      the exploit points for the top of the list, where the real attacks are
+      without PyTorch or a trained model: L = EPSS / 0.088 (the EPSS band of [3]), max 1
+
+  points = 40 * CVSS/10          severity
+         + 25 * L                chance of real attack
+         + 20 * on CISA KEV      attack already confirmed
+         + 18 * default password on that service
+         +  8 * service criticality (ssh/rdp/db high)
+         +  6 * internet facing
+         +  4 * open-port exposure of the host
+         +  6 * rogue (unauthorized) device
+  risk   = points * (1.0 if the vulnerable version is confirmed, else 0.75), cut to 0..100
+
+The weights are a design choice of this project (as the proposal states); only L is
+learned from data, because no real labelled data exists for the network context.
+Explanations are exact: each reason is that term's points in the final score.
 
 Public API:
+  exploit_likelihood(vulns)  -> L for each finding
   score_vector(vec)          -> (score, [ {feature, contribution, why}, ... ])
-  score_host(host_result)    -> mutates host_result vulns + sets risk grade
+  score_host(host_result)    -> sets ml_risk_score + ml_reasons per finding, host risk + grade
   grade_from_score(score)    -> 'A'..'F'
-  model_status()             -> which scorer is active (trained model / formula)
+  model_status()             -> which exploit model is active
 """
 from __future__ import annotations
 
-import json
+from datetime import date
 from functools import lru_cache
 
 import numpy as np
 
 from .features import (FEATURE_NAMES, FEATURE_EXPLANATION, WATCHLIST_REASON,  # noqa: F401
                        explain, vuln_to_features)
-from .model import MODEL_PATH, META_PATH, _HAVE_TORCH
+
+# points per term (before the confidence factor)
+WEIGHTS = {"cvss": 40.0, "exploit_likelihood": 25.0, "in_kev": 20.0, "has_default_cred": 18.0,
+           "service_criticality": 8.0, "internet_facing": 6.0, "asset_exposure": 4.0,
+           "rogue_asset": 6.0}
+UNCONFIRMED_FACTOR = 0.75
+_IDX = {n: i for i, n in enumerate(FEATURE_NAMES)}
 
 
+# ---------------------------------------------------------------- exploit model
 @lru_cache(maxsize=1)
 def _load():
-    """Return (predict_fn, mean, std) or (None, mean, std) for oracle fallback."""
-    mean = np.zeros(len(FEATURE_NAMES), dtype=np.float32)
-    std = np.ones(len(FEATURE_NAMES), dtype=np.float32)
-    if META_PATH.exists():
-        meta = json.loads(META_PATH.read_text())
-        mean = np.array(meta["mean"], dtype=np.float32)
-        std = np.array(meta["std"], dtype=np.float32)
+    """(kev_model module, model, meta); model None when PyTorch or the files are missing."""
+    try:
+        from . import kev_model as km
+    except Exception:                      # PyTorch not installed
+        return None, None, None
+    if not ((km.MODEL_DIR / km.WEIGHTS).exists() and (km.MODEL_DIR / km.META).exists()):
+        return km, None, None
+    try:
+        model, meta = km.load()
+        return km, model, meta
+    except Exception:
+        return km, None, None
 
-    if _HAVE_TORCH and MODEL_PATH.exists():
-        import torch
-        from .model import RiskMLP
-        model = RiskMLP(len(FEATURE_NAMES))
-        model.load_state_dict(torch.load(MODEL_PATH, map_location="cpu"))
-        model.eval()
 
-        def predict(batch: np.ndarray) -> np.ndarray:
-            xs = (batch - mean) / std
-            with torch.no_grad():
-                return model(torch.tensor(xs.astype(np.float32))).numpy()
-        return predict, mean, std
+def _intel_extra(cve_ids) -> dict:
+    """CWE and publish date per CVE from the offline database ({} if unavailable)."""
+    if not cve_ids:
+        return {}
+    out = {}
+    try:
+        from common.db import get_intel_db
+        conn = get_intel_db()
+        try:
+            for cid in cve_ids:
+                r = conn.execute("select cwe, published from cves where cve_id=?", (cid,)).fetchone()
+                if r:
+                    out[cid] = (r["cwe"] or "", r["published"])
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    return out
 
-    # fallback: oracle
-    from .bootstrap_data import oracle_risk
 
-    def predict(batch: np.ndarray) -> np.ndarray:
-        return oracle_risk(batch)
-    return predict, mean, std
+def _age_days(published) -> int:
+    try:
+        return max(0, (date.today() - date.fromisoformat(str(published)[:10])).days)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _epss_rule(vulns) -> np.ndarray:
+    return np.clip(np.array([float(v.get("epss_score") or 0.0) for v in vulns]) / 0.088, 0.0, 1.0)
+
+
+def exploit_likelihood(vulns: list[dict]) -> np.ndarray:
+    """L in 0..1 for each finding: calibrated model + EPSS blend, or the EPSS rule of [3].
+    Findings without a CVE (Nuclei / NetExec) go through the same model with their
+    mapped inputs (ml/finding_map.py): CVSS-equivalent, template vector, EPSS 0."""
+    pct = np.clip(np.array([float(v.get("epss_percentile") or 0.0) for v in vulns]), 0.0, 1.0)
+    km, model, meta = _load()
+    if model is None or not vulns or "points_edges" not in meta:
+        return _epss_rule(vulns)
+    try:
+        from .real_dataset import vector_parts
+        extra = _intel_extra({v["cve_id"] for v in vulns if v.get("cve_id")})
+        rows = []
+        for v, p in zip(vulns, pct):
+            cwe, published = extra.get(v.get("cve_id"), ("", None))
+            row = {"epss_percentile": float(p), "cvss_score": float(v.get("cvss_score") or 0.0),
+                   "age_days": _age_days(published), "cwe": cwe}
+            row.update(vector_parts(v.get("cvss_vector")))
+            rows.append(row)
+        z = km.logits(model, meta, rows)
+        return km.points_share(meta, km.blend(meta, z, pct))
+    except Exception:
+        return _epss_rule(vulns)
 
 
 def model_status() -> dict:
-    """Which scorer is in use: the trained PyTorch model or the expert formula."""
-    trained = _HAVE_TORCH and MODEL_PATH.exists()
+    """Which exploit model is in use (shown under Settings -> Engine status)."""
+    km, model, meta = _load()
+    trained = model is not None and "points_edges" in meta
     metrics = {}
-    if META_PATH.exists():
-        try:
-            metrics = json.loads(META_PATH.read_text()).get("metrics", {})
-        except (OSError, ValueError):
-            metrics = {}
-    return {"engine": "pytorch" if trained else "formula", "trained": bool(trained),
-            "torch_installed": _HAVE_TORCH, "metrics": metrics if trained else {}}
+    if trained:
+        metrics = {k: meta.get(k) for k in ("round", "trained", "label", "test_snapshot",
+                                            "test_pr_auc", "test_pr_auc_ci", "blend_w")}
+    return {"engine": "ml+epss" if trained else "epss-only", "trained": trained,
+            "torch_installed": km is not None, "metrics": metrics}
 
 
+# ---------------------------------------------------------------- formula
 def grade_from_score(score: float) -> str:
     if score >= 80:
         return "F"
@@ -83,36 +150,54 @@ def grade_from_score(score: float) -> str:
     return "A"
 
 
-def score_vector(vec: list[float]) -> tuple[float, list[dict]]:
-    predict, mean, std = _load()
-    v = np.array(vec, dtype=np.float32).reshape(1, -1)
-    full = float(predict(v)[0])
+def terms(vec) -> dict:
+    """Points of each term before the confidence factor."""
+    f = {n: float(vec[i]) for n, i in _IDX.items()}
+    return {
+        "cvss": WEIGHTS["cvss"] * f["cvss"] / 10.0,
+        "exploit_likelihood": WEIGHTS["exploit_likelihood"] * f["exploit_likelihood"],
+        "in_kev": WEIGHTS["in_kev"] * f["in_kev"],
+        "has_default_cred": WEIGHTS["has_default_cred"] * f["has_default_cred"],
+        "service_criticality": WEIGHTS["service_criticality"] * f["service_criticality"],
+        "internet_facing": WEIGHTS["internet_facing"] * f["internet_facing"],
+        "asset_exposure": WEIGHTS["asset_exposure"] * f["asset_exposure"],
+        "rogue_asset": WEIGHTS["rogue_asset"] * f["rogue_asset"],
+    }
 
-    # ablation explanations
-    contribs: list[dict] = []
-    for i, name in enumerate(FEATURE_NAMES):
-        ablated = v.copy()
-        ablated[0, i] = mean[i]
-        delta = full - float(predict(ablated)[0])
-        if abs(delta) >= 0.5:
-            contribs.append({
-                "feature": name,
-                "contribution": round(delta, 1),
-                "why": explain(name, float(v[0, i])),
-            })
+
+def formula(vec) -> float:
+    t = terms(vec)
+    conf = 1.0 if float(vec[_IDX["version_confirmed"]]) > 0.5 else UNCONFIRMED_FACTOR
+    return float(min(100.0, max(0.0, sum(t.values()) * conf)))
+
+
+def score_vector(vec: list[float]) -> tuple[float, list[dict]]:
+    """Score + exact reasons: each term's points in the score (top 5, |points| >= 0.5)."""
+    t = terms(vec)
+    confirmed = float(vec[_IDX["version_confirmed"]]) > 0.5
+    conf = 1.0 if confirmed else UNCONFIRMED_FACTOR
+    contribs = [{"feature": n, "contribution": round(p * conf, 1), "why": explain(n, float(vec[_IDX[n]]))}
+                for n, p in t.items() if abs(p * conf) >= 0.5]
+    if not confirmed:
+        drop = sum(t.values()) * (1 - UNCONFIRMED_FACTOR)
+        if drop >= 0.5:
+            contribs.append({"feature": "version_confirmed", "contribution": round(-drop, 1),
+                             "why": explain("version_confirmed", 0.0)})
     contribs.sort(key=lambda c: abs(c["contribution"]), reverse=True)
-    return round(max(0.0, min(100.0, full)), 1), contribs[:5]
+    return round(formula(vec), 1), contribs[:5]
 
 
 def score_host(host_result: dict) -> dict:
     """
-    Score every vuln on a host, attach ml_risk_score + ml_reasons, and set the
-    host's overall risk_score (max of its vulns) and risk_grade.
+    Score every finding on a host, attach exploit_likelihood, ml_risk_score and
+    ml_reasons, and set the host's risk_score (worst finding) and risk_grade.
     """
     vulns = host_result.get("vulnerabilities", [])
+    likelihood = exploit_likelihood(vulns)
     host_max = 0.0
-    for v in vulns:
-        score, reasons = score_vector(vuln_to_features(v, host_result))
+    for v, lk in zip(vulns, likelihood):
+        v["exploit_likelihood"] = round(float(lk), 4)
+        score, reasons = score_vector(vuln_to_features(v, host_result, float(lk)))
         v["ml_risk_score"] = score
         # rebuilt on every call, so scoring a host twice never doubles the list
         watched = v.get("on_watchlist") or WATCHLIST_REASON in (v.get("ml_reasons") or [])

@@ -138,24 +138,6 @@ def test_intel_status_counts():
     assert (s["cves"], s["kev"], s["epss"]) == (0, 0, 0) and s["last_sync"] == {}
 
 
-def test_train_if_missing_skips_existing_model(capsys):
-    from ml import train
-    from ml.model import META_PATH, MODEL_DIR, MODEL_PATH
-    MODEL_DIR.mkdir(parents=True)
-    MODEL_PATH.write_bytes(b"x")
-    META_PATH.write_text("{}")
-    assert train.main(["--if-missing"]) == 0
-    assert "already trained" in capsys.readouterr().out
-
-
-def test_train_without_torch_says_so(capsys):
-    from ml import model, train
-    if model._HAVE_TORCH:
-        pytest.skip("PyTorch is installed here")
-    assert train.main(["--if-missing"]) == 1
-    assert "formula stays in use" in capsys.readouterr().out
-
-
 def test_service_runner_writes_log(tmp_path, monkeypatch):
     import runpy
     from common import svc

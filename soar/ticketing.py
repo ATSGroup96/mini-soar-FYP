@@ -33,6 +33,20 @@ PRIORITY_RISK = 70
 TOOL_TICKET_SEVERITIES = ("critical", "high", "medium")
 
 
+def needs_ticket(v: dict) -> bool:
+    """The ticket rule for one finding (CVE match or tool finding)."""
+    watched = WATCHLIST_REASON in (v.get("ml_reasons") or [])
+    unconfirmed = v.get("confidence") == "version-unconfirmed"
+    tool = (v.get("source") or "cve") != "cve"
+    priority = (v.get("in_kev") or (v.get("severity") == "critical")
+                or (v.get("ml_risk_score") or 0) >= PRIORITY_RISK or watched
+                # a problem a tool SAW on the live service (not a version guess)
+                or (tool and v.get("severity") in TOOL_TICKET_SEVERITIES))
+    # an unconfirmed match ("this version MAY be affected") only gets a
+    # ticket when the team watches this CVE or it is exploited in the wild (KEV)
+    return bool(priority) and not (unconfirmed and not (watched or v.get("in_kev")))
+
+
 def _sla_due(severity: str) -> str:
     hrs = SLA_HOURS.get(severity, 168)
     return (datetime.now(timezone.utc) + timedelta(hours=hrs)).isoformat()
@@ -93,13 +107,7 @@ def open_tickets_for_scan(host_results: list[dict] | None = None) -> int:
         watched = WATCHLIST_REASON in (v.get("ml_reasons") or [])
         unconfirmed = v.get("confidence") == "version-unconfirmed"
         tool = (v.get("source") or "cve") != "cve"
-        priority = (v.get("in_kev") or (v.get("severity") == "critical")
-                    or (v.get("ml_risk_score") or 0) >= PRIORITY_RISK or watched
-                    # a problem a tool SAW on the live service (not a version guess)
-                    or (tool and v.get("severity") in TOOL_TICKET_SEVERITIES))
-        # an unconfirmed match ("this version MAY be affected") only gets a
-        # ticket when the team watches this CVE or it is exploited in the wild (KEV)
-        if not priority or (unconfirmed and not (watched or v.get("in_kev"))):
+        if not needs_ticket(v):
             continue
         done_groups.add(key)
         svc = services.get(v.get("service_id")) or {}
@@ -289,3 +297,65 @@ def escalate_overdue() -> int:
     if overdue:
         log_event("engine", "tickets.escalated", "", {"count": len(overdue)})
     return len(overdue)
+
+
+# ---- one-time clean-up after a scoring change --------------------------------
+RECHECK_STATUSES = ("open", "escalated")      # nobody is working on these yet
+RECHECK_NOTE = (" [Closed: no longer meets the ticket rule after the risk-score update "
+                "(ML risk below {risk}, not KEV, not critical, not on the watchlist).]")
+
+
+def recheck_priority(apply: bool = False) -> list[dict]:
+    """Find CVE / tool-finding tickets whose finding no longer meets needs_ticket()
+    (for example after the risk score changed). Dry run unless apply=True; with apply
+    they are set to 'rejected' (not needed) with a note, never deleted. Only open or
+    escalated tickets without any planned fix are touched; host tickets (default
+    password, clear-text service, exposed port) are never touched."""
+    client = get_service_client()
+    if not client:
+        return []
+    services = {x["id"]: x for x in fetch_all(client, "services")}
+    vulns = fetch_all(client, "vulnerabilities")
+    by_id = {v["id"]: v for v in vulns}
+    groups: dict[tuple, list[dict]] = {}
+    for v in vulns:
+        if v.get("status") == "open":
+            groups.setdefault(finding_key(v, services), []).append(v)
+    busy = {r.get("ticket_id") for r in fetch_all(client, "remediations", columns="ticket_id")}
+    found = []
+    for t in fetch_all(client, "tickets"):
+        if t.get("status") not in RECHECK_STATUSES or not t.get("vuln_id") or t["id"] in busy:
+            continue
+        v = by_id.get(t["vuln_id"])
+        if not v or v.get("status") != "open":
+            continue                            # gone findings: resolve_fixed() handles them
+        group = groups.get(finding_key(v, services), [v])
+        if any(needs_ticket(g) for g in group):
+            continue
+        found.append({"id": t["id"], "title": t["title"], "status": t["status"],
+                      "ml_risk_score": max(float(g.get("ml_risk_score") or 0) for g in group),
+                      "description": t.get("description") or ""})
+    if apply and found:
+        note = RECHECK_NOTE.format(risk=PRIORITY_RISK)
+        for t in found:
+            client.table("tickets").update({
+                "status": "rejected", "description": (t["description"] + note)[:1000],
+            }).eq("id", t["id"]).execute()
+        log_event("engine", "tickets.recheck", "", {
+            "closed": len(found), "rule": f"needs_ticket (ML risk >= {PRIORITY_RISK}, KEV, "
+                                          "critical, watchlist, tool finding)"})
+    return found
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] != ["recheck"]:
+        print("usage: python -m soar.ticketing recheck [--apply]")
+        sys.exit(2)
+    do_apply = "--apply" in sys.argv[2:]
+    rows = recheck_priority(apply=do_apply)
+    for r in sorted(rows, key=lambda r: -r["ml_risk_score"]):
+        print(f"  {r['ml_risk_score']:5.1f}  {r['status']:<9}  {r['title']}")
+    print(f"{len(rows)} ticket(s) " + ("closed (status 'rejected', note added)." if do_apply
+                                       else "would be closed. Nothing changed (dry run); "
+                                            "add --apply to close them."))

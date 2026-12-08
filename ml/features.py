@@ -1,16 +1,19 @@
 """
-Feature definitions shared by training and scoring.
+Inputs of the risk score (step E of the ML plan).
 
-A vulnerability (a CVE on a service on an asset) is turned into a fixed feature
-vector. Keeping this in one place guarantees train-time and score-time parity.
+A vulnerability (a CVE or tool finding on a service on an asset) is turned into a
+fixed list of values. "exploit_likelihood" comes from the exploitation model trained
+on real data (NVD + EPSS + CISA KEV, ml/kev_model.py) blended with the EPSS
+percentile; the other values are network context, which stays rule-based because no
+real labelled data for it exists.
 """
 from __future__ import annotations
 
 # ordered feature names — order matters, it is the model's input layout
 FEATURE_NAMES = [
     "cvss",              # 0..10
-    "epss",              # 0..1  probability of exploitation
-    "epss_percentile",   # 0..1
+    "exploit_likelihood",  # 0..1  share of the exploit points (calibrated model + EPSS blend;
+                           #       EPSS / 0.088 of [3] when no model exists)
     "in_kev",            # 0/1   on CISA KEV
     "has_default_cred",  # 0/1   service accepts a default credential
     "internet_facing",   # 0/1   reachable beyond the lab segment (future use)
@@ -26,8 +29,7 @@ WATCHLIST_REASON = "on CVE watchlist"
 # human-readable explanations keyed by feature, used in the explainable output
 FEATURE_EXPLANATION = {
     "cvss": "CVSS base severity",
-    "epss": "EPSS exploitation probability",
-    "epss_percentile": "EPSS percentile vs all CVEs",
+    "exploit_likelihood": "Chance of real attack (exploit model / EPSS)",
     "in_kev": "Listed on CISA Known-Exploited (KEV)",
     "has_default_cred": "Service still uses a default credential",
     "internet_facing": "Reachable from outside the lab segment",
@@ -50,6 +52,8 @@ FEATURE_EXPLANATION_ABSENT = {
 
 def explain(name: str, value: float) -> str:
     """Plain-language reason for one feature, worded for its actual value."""
+    if name == "exploit_likelihood":
+        return f"{FEATURE_EXPLANATION[name]}: {100 * value:.0f}% of the top level"
     if name in FEATURE_EXPLANATION_ABSENT and value < 0.5:
         return FEATURE_EXPLANATION_ABSENT[name]
     return FEATURE_EXPLANATION.get(name, name)
@@ -67,9 +71,16 @@ def service_criticality(service_name: str) -> float:
     return _CRIT.get((service_name or "").lower(), 0.3)
 
 
-def vuln_to_features(v: dict, host: dict | None = None) -> list[float]:
-    """Map a vuln dict (+ optional host context) to the feature vector."""
+def vuln_to_features(v: dict, host: dict | None = None,
+                     likelihood: float | None = None) -> list[float]:
+    """Map a vuln dict (+ optional host context) to the input values.
+    likelihood: exploit likelihood from ml.risk_score.exploit_likelihood(); without
+    it the finding's stored value, else its EPSS percentile, is used."""
     host = host or {}
+    if likelihood is None:
+        likelihood = v.get("exploit_likelihood")
+    if likelihood is None:          # EPSS relative to the 0.088 band of Shimizu [3]
+        likelihood = min(1.0, float(v.get("epss_score") or 0.0) / 0.088)
     services = host.get("services", [])
     svc_name = ""
     default_cred = False
@@ -81,8 +92,7 @@ def vuln_to_features(v: dict, host: dict | None = None) -> list[float]:
     exposure = min(len(services) / 20.0, 1.0)
     return [
         float(v.get("cvss_score") or 0.0),
-        float(v.get("epss_score") or 0.0),
-        float(v.get("epss_percentile") or 0.0),
+        min(1.0, max(0.0, float(likelihood))),
         1.0 if v.get("in_kev") else 0.0,
         1.0 if default_cred else 0.0,
         1.0 if host.get("internet_facing") else 0.0,

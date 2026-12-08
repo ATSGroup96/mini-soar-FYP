@@ -17,7 +17,7 @@
   .\run.bat logs [service]         live log: api (default), soar, dashboard
   .\run.bat stop                   stop everything
   .\run.bat test                   run the automated test suite (tests\)
-  .\run.bat train                  train the ML risk model again
+  .\run.bat train                  rebuild the ML dataset + retrain the exploit model (~20 min)
   .\run.bat totp-reset <email>     remove a user's 2FA so they can enrol again
 
   start.ps1 / run.bat call this script automatically when .env says NETWORK_MODE=native.
@@ -312,7 +312,7 @@ if ($Command -eq "test") {
   & $Py -m pytest
   exit $LASTEXITCODE
 }
-if ($Command -eq "train") { & $Py -m ml.train; exit $LASTEXITCODE }
+if ($Command -eq "train") { & $Py -m ml.real_dataset; if ($LASTEXITCODE -eq 0) { & $Py -m ml.train_kev }; exit $LASTEXITCODE }
 if ($Command -eq "totp-reset") {
   if (-not $Arg1) { Write-Host "usage: .\run.bat totp-reset <email>"; exit 1 }
   & $Py -m soar.totp_2fa reset $Arg1
@@ -424,8 +424,8 @@ function Invoke-Scan {
 if ($Command -eq "update") {
   Write-Host "-- syncing CVE data: CISA KEV, EPSS, and CVEs for the software found in the lab"
   & $Py -m intel.cli sync-lab
-  Write-Host "-- ML risk model (trained once, about a minute)"
-  & $Py -m ml.train --if-missing
+  # the exploit model ships with the project (data\model\kev_*); retrain with: .\run.bat train
+  if (-not (Test-Path (Join-Path $Root "data\model\kev_mlp.pt"))) { Warn "exploit model missing: risk scores use EPSS only (docs\ml)" }
 }
 
 if ($Command -eq "scan" -or $Command -eq "update") {

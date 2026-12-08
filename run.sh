@@ -40,12 +40,12 @@ ENGINE_PY=(docker compose run --rm --entrypoint python api)
 echo "[build] Building containers (first time takes a while)..."
 docker compose build
 
-read -r -p "Download CVE intel (NVD full + EPSS + KEV) and train the ML model now? [y/N] " ans
+read -r -p "Download CVE intel (NVD full + EPSS + KEV) now? [y/N] " ans
 if [[ "${ans:-N}" =~ ^[Yy]$ ]]; then
   "${ENGINE_PY[@]}" -m intel.cli init
   "${ENGINE_PY[@]}" -m intel.cli sync-all --full
   "${ENGINE_PY[@]}" -m intel.cli stats
-  "${ENGINE_PY[@]}" -m ml.train
+  # the exploit model ships with the project (data/model/kev_*); no training needed
 fi
 
 echo "[up] Starting API, SOAR worker and dashboard..."

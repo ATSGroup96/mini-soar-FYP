@@ -56,7 +56,7 @@ def test_status_needs_login_and_has_engine_details(api, supa, viewer):
     assert api.get("/status").status_code == 401
     r = api.get("/status", headers=viewer["h"]).json()
     assert r["scope"] == ["192.168.56.0/24", "127.0.0.1/32"]
-    assert r["model"]["engine"] == "formula" and r["model"]["trained"] is False
+    assert r["model"]["engine"] == "epss-only" and r["model"]["trained"] is False
     assert r["intel"]["cves"] == 0 and r["push"]["configured"] is False
     assert r["intel"]["stale"] is True and set(r["intel"]["stale_feeds"]) == {"kev", "epss"}
     assert r["scan"]["state"] in ("idle", "done", "failed")

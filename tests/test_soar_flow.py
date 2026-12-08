@@ -75,13 +75,16 @@ def test_tickets_opened_for_priority_findings(supa):
     h = scan(supa)
     n = ticketing.open_tickets_for_scan([h])
     titles = sorted(t["title"] for t in supa.rows("tickets"))
+    # Step E: CVE-2008-0166 (EPSS 0.10, above the 0.088 band of [3], on a service whose
+    # default password works) now scores about 81, above the ticket threshold (70)
     assert titles == [
+        "CVE-2008-0166 on ssh:22 (192.168.56.101)",
         "CVE-2011-2523 on ftp:21 [KEV] (192.168.56.101)",
         "Clear-text service telnet:23 (192.168.56.101)",
         "Default credential 'msfadmin' on ssh:22 (192.168.56.101)",
         "Exposed MySQL :3306 (192.168.56.101)",
     ]
-    assert n == 4
+    assert n == 5
 
 
 def test_ticket_severity_sla_and_suggested_fix(supa):
@@ -110,7 +113,7 @@ def test_ticket_severity_sla_and_suggested_fix(supa):
 def test_no_duplicate_tickets_on_rescan(supa):
     for _ in range(3):
         ticketing.open_tickets_for_scan([scan(supa)])
-    assert len(supa.rows("tickets")) == 4
+    assert len(supa.rows("tickets")) == 5
 
 
 def test_unconfirmed_version_does_not_open_a_ticket(supa):
@@ -204,6 +207,7 @@ def test_tickets_close_when_rescan_shows_the_fix(supa):
     assert status == {"CVE-2011-2523 on ftp:21 [KEV]": "resolved",
                       "Clear-text service telnet:23": "resolved",
                       "Default credential 'msfadmin' on ssh:22": "resolved",
+                      "CVE-2008-0166 on ssh:22": "open",     # still found on :22
                       "Exposed MySQL :3306": "open"}
 
 
@@ -477,3 +481,46 @@ def test_the_same_totp_code_is_refused_the_second_time(supa, admin):
     assert stored["totp_last_step"] == prof["totp_last_step"]
     with pytest.raises(PermissionError, match="already used"):
         approval._check_admin_totp(prof, code_now, "approve", "r2")
+
+
+# ---- one-time ticket re-check after a scoring change -----------------------------
+def _set_score(supa, cve, score):
+    for v in supa.rows("vulnerabilities"):
+        if v.get("cve_id") == cve:
+            v["ml_risk_score"] = score
+
+
+def test_recheck_closes_only_tickets_below_the_rule(supa):
+    ticketing.open_tickets_for_scan([scan(supa)])
+    _set_score(supa, "CVE-2008-0166", 60.0)          # High CVE, not KEV, now below 70
+    found = ticketing.recheck_priority(apply=False)  # dry run: nothing changes
+    assert [f["title"].split(" (")[0] for f in found] == ["CVE-2008-0166 on ssh:22"]
+    assert by_title(supa, "CVE-2008-0166")[0]["status"] == "open"
+    ticketing.recheck_priority(apply=True)
+    t = by_title(supa, "CVE-2008-0166")[0]
+    assert t["status"] == "rejected" and "ticket rule" in t["description"]
+    # KEV CVE, default password, clear-text and exposed-port tickets are untouched
+    others = [x for x in supa.rows("tickets") if not x["title"].startswith("CVE-2008-0166")]
+    assert {x["status"] for x in others} == {"open"} and len(others) == 4
+    assert ticketing.recheck_priority(apply=True) == []        # running it again changes nothing
+
+
+def test_recheck_skips_tickets_with_a_planned_fix_or_in_progress(supa):
+    ticketing.open_tickets_for_scan([scan(supa)])
+    _set_score(supa, "CVE-2008-0166", 60.0)
+    t = by_title(supa, "CVE-2008-0166")[0]
+    supa.add("remediations", ticket_id=t["id"], status="dry_run")
+    assert ticketing.recheck_priority(apply=True) == []
+    assert by_title(supa, "CVE-2008-0166")[0]["status"] == "open"
+
+
+def test_needs_ticket_rule():
+    base = {"severity": "high", "ml_risk_score": 60, "confidence": "version-confirmed"}
+    assert not ticketing.needs_ticket(base)
+    assert ticketing.needs_ticket(dict(base, ml_risk_score=70))
+    assert ticketing.needs_ticket(dict(base, in_kev=True))
+    assert ticketing.needs_ticket(dict(base, severity="critical"))
+    assert ticketing.needs_ticket(dict(base, ml_reasons=["on CVE watchlist"]))
+    assert ticketing.needs_ticket(dict(base, source="netexec"))            # seen live, high
+    assert not ticketing.needs_ticket(dict(base, ml_risk_score=90, confidence="version-unconfirmed"))
+    assert ticketing.needs_ticket(dict(base, confidence="version-unconfirmed", in_kev=True))

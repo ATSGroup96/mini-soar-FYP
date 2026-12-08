@@ -74,8 +74,8 @@ docker compose run --rm scanner show-scope 2>/dev/null | head -10
 if [ "${1:-}" = "update" ]; then
   echo "-- syncing CVEs for the software found in the lab"
   docker compose run --rm --entrypoint python api -m intel.cli sync-lab || true
-  echo "-- ML risk model (trained once, about a minute)"
-  docker compose run --rm --entrypoint python api -m ml.train --if-missing || true
+  # the exploit model ships with the project (data/model/kev_*): no training needed here
+  [ -f data/model/kev_mlp.pt ] || echo "  [!] exploit model missing: risk scores use EPSS only (docs/ml)"
 fi
 
 if [ "${1:-}" = "scan" ] || [ "${1:-}" = "update" ]; then

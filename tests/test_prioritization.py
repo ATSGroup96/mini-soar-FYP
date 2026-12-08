@@ -186,8 +186,10 @@ def test_locking_a_default_account_is_rescored(host):
     score_host(host)
     lock = next(r for r in T.rank_fixes([host]) if r["fix"]["type"] == "disable_account")
     assert lock["removes"]["default_creds"] == 1
-    # the CVE on :22 loses its 'default password works' boost after re-scoring
-    assert lock["drop"] > 5
+    # the CVE on :22 loses its 'default password works' boost (+18) after re-scoring.
+    # Step E: that CVE also carries exploit-likelihood points now, so the network
+    # drop is a little smaller than before (about 5 points)
+    assert lock["drop"] > 4
 
 
 def test_importance_changes_which_host_is_fixed_first():
@@ -338,6 +340,10 @@ def test_fix_that_matches_nothing_is_reported(host):
 
 
 def test_minor_fix_explains_why_the_host_grade_stays(host):
+    # make CVE-2008-0166 the milder problem on :22 (low exploit likelihood): its score
+    # (about 56) is then below the working default password (65) on the same port
+    host["vulnerabilities"][1]["epss_percentile"] = 0.10
+    host["vulnerabilities"][1]["epss_score"] = 0.001
     score_host(host)
     p = T.predict([host], META_IP, {"type": "patch_cve", "params": {"cve_id": "CVE-2008-0166"}})
     # port 22 keeps its worse problem (a working default password, 65): the

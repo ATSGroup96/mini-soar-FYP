@@ -40,8 +40,10 @@ function EngineCard() {
         <ul className="divide-y divide-edge -my-3">
           <StatusRow state={h.model?.trained ? "ok" : "warn"} label="Risk scoring">
             {h.model?.trained
-              ? <>Trained PyTorch model{h.model.metrics?.val_mae != null && ` (average error ${h.model.metrics.val_mae} points)`}</>
-              : <>Expert formula, the model is not trained yet. Run <code className="ident">run.bat train</code>.</>}
+              ? <>Exploit model trained on real data (NVD, EPSS, CISA KEV), blended with EPSS
+                  {h.model.metrics?.blend_w != null && ` (model share ${Math.round(h.model.metrics.blend_w * 100)}%)`}.
+                  {h.model.metrics?.test_pr_auc != null && ` Test PR-AUC ${Number(h.model.metrics.test_pr_auc).toFixed(4)}.`}</>
+              : <>EPSS only: the exploit model is not available{h.model?.torch_installed === false ? " (PyTorch not installed)" : ""}.</>}
           </StatusRow>
           <StatusRow state={h.intel?.cves && h.intel?.kev && h.intel?.epss && !h.intel?.stale ? "ok" : "warn"} label="CVE database">
             {h.intel?.cves ?? 0} CVEs, {h.intel?.kev ?? 0} on CISA KEV, {h.intel?.epss ?? 0} EPSS scores.

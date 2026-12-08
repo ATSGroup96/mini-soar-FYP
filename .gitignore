@@ -11,7 +11,12 @@ secrets/
 tools/
 
 # --- local data ---
-data/
+data/*
+# the trained exploit model ships with the project (small, needed on Kali)
+!data/model/
+data/model/*
+!data/model/kev_mlp.pt
+!data/model/kev_meta.json
 *.sqlite
 *.sqlite-journal
 reports/out/

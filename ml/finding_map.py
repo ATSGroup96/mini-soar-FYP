@@ -4,14 +4,15 @@ Findings without a CVE -> inputs the risk model already understands.
 Nuclei templates (misconfigurations, exposed panels, default logins) and NetExec
 posture checks (SMBv1, SMB signing, anonymous shares, RDP without NLA, WinRM
 over HTTP) often have no CVE id, so they have no CVSS, EPSS or KEV value of
-their own. To score them with the SAME model as CVE findings (same 10 features,
-no retraining) each one gets:
+their own. To score them with the SAME exploit model and risk formula as CVE
+findings (ml/risk_score.py, no retraining) each one gets:
 
   * cvss_score  - the template's own CVSS when it has one, otherwise a
                   CVSS-equivalent taken from its severity (table below)
   * epss / KEV  - the real EPSS / CISA-KEV values when the template names a CVE,
                   otherwise 0 / not on KEV (no exploitation data exists for a
-                  configuration problem)
+                  configuration problem); the exploit model then works from the
+                  CVSS-equivalent and the template's CVSS vector, if it has one
   * confidence  - "version-confirmed": these checks observed the problem on the
                   live service; they did not guess it from a version banner
   * default password - a Nuclei "default-login" hit marks the service, exactly
