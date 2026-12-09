@@ -366,7 +366,8 @@ function Start-PySvc($name, [string[]]$modArgs) {
 }
 
 Start-PySvc "api"      @("uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000")
-Start-PySvc "soar"     @("soar.worker")
+# FYP-1 build: the soar worker (tickets, SLA, remediation = milestone 6) is not started.
+# Start-PySvc "soar"     @("soar.worker")
 
 if (Get-SvcPid "dashboard") { Ok "dashboard already running" }
 elseif ($DevMode) {
