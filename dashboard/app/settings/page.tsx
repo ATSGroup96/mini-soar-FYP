@@ -5,9 +5,8 @@ import Topbar from "@/components/Topbar";
 import ConfigNotice from "@/components/ConfigNotice";
 import { useTable } from "@/lib/useData";
 import { api } from "@/lib/api";
-import { enablePush } from "@/lib/push";
 import { Empty, Section, Badge, Note } from "@/lib/ui";
-import { QrCode, Bell, Network, Activity, CheckCircle2, AlertTriangle, MinusCircle, Users } from "lucide-react";
+import { QrCode, Network, Activity, CheckCircle2, AlertTriangle, MinusCircle, Users } from "lucide-react";
 
 function StatusRow({ state, label, children }: { state: "ok" | "warn" | "off"; label: string; children: React.ReactNode }) {
   const icon = state === "ok" ? <CheckCircle2 size={17} className="text-low" />
@@ -59,9 +58,6 @@ function EngineCard() {
           <StatusRow state={h.tools?.nuclei && h.tools?.netexec ? "ok" : "warn"} label="Scan tools">
             Nuclei {h.tools?.nuclei ? "ready" : "not installed"}, NetExec {h.tools?.netexec ? "ready" : "not installed"}.
             {!(h.tools?.nuclei && h.tools?.netexec) && <> Run <code className="ident">run.bat update</code> to install them.</>}
-          </StatusRow>
-          <StatusRow state={h.push?.configured ? "ok" : "off"} label="Push notifications">
-            {h.push?.configured ? "Ready." : "Not set up (optional: VAPID keys in .env)."}
           </StatusRow>
           <StatusRow state={h.cloud ? "ok" : "warn"} label="Cloud database">
             {h.cloud ? "Connected." : "Not connected."}
@@ -205,7 +201,6 @@ export default function SettingsPage() {
   const [qr, setQr] = useState("");
   const [currentCode, setCurrentCode] = useState("");
   const [totpMsg, setTotpMsg] = useState("");
-  const [pushMsg, setPushMsg] = useState("");
 
   async function enroll() {
     setTotpMsg("");
@@ -217,16 +212,6 @@ export default function SettingsPage() {
     } catch (e: any) {
       setQr("");
       setTotpMsg(e.message);
-    }
-  }
-
-  async function subscribePush() {
-    setPushMsg("Requesting permission…");
-    try {
-      const ok = await enablePush();
-      setPushMsg(ok ? "Push enabled on this device." : "Push not available / denied.");
-    } catch (e: any) {
-      setPushMsg(e.message);
     }
   }
 
@@ -242,13 +227,13 @@ export default function SettingsPage() {
 
         <ScopeCard />
 
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid gap-5">
           <Section title={<span className="inline-flex items-center gap-2"><QrCode size={16} className="text-accent-ink" /> Two-factor authentication</span>}
-            sub={<>Needed to approve fixes, roll them back and change the scope. Only for your own account ({session?.user?.email || "signed-in user"}).</>}>
+            sub={<>Needed to change the network scope. Only for your own account ({session?.user?.email || "signed-in user"}).</>}>
             <ol className="text-sm space-y-1.5 mb-4 list-decimal pl-5 text-ink/90">
               <li>Press Generate QR.</li>
               <li>Scan it with Google Authenticator or a similar app.</li>
-              <li>Use the 6-digit code when you approve a fix.</li>
+              <li>Use the 6-digit code when you change the scope.</li>
             </ol>
             <div className="flex flex-wrap items-end gap-2">
               <div>
@@ -267,15 +252,10 @@ export default function SettingsPage() {
             {qr && <img src={qr} alt="QR code for your authenticator app" className="mt-3 w-44 h-44 rounded-ctl bg-white p-2 border border-edge" />}
           </Section>
 
-          <Section title={<span className="inline-flex items-center gap-2"><Bell size={16} className="text-accent-ink" /> Alerts on this device</span>}
-            sub="Get a notification for rogue devices, exploited CVEs, missed deadlines and failed fixes, even when this tab is closed.">
-            <button className="btn" onClick={subscribePush}><Bell size={15} /> Enable push on this device</button>
-            {pushMsg && <div className="text-sm mt-2" role="status">{pushMsg}</div>}
-          </Section>
         </div>
 
         <Section flush title={<span className="inline-flex items-center gap-2"><Users size={16} className="text-accent-ink" /> Users and roles</span>}
-          sub="Viewer can look, analyst can scan and plan fixes, admin can approve. Users are added in Supabase.">
+          sub="Viewer can look, analyst can scan, admin can change the scope and authorize devices. Users are added in Supabase.">
           {profiles.rows.length ? (
             <div className="table-wrap">
               <table>

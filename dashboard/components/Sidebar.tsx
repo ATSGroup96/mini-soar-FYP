@@ -1,6 +1,5 @@
 "use client";
-// Navigation, grouped by the five stages of the Mini-SOAR loop:
-// Discover -> Assess -> Prioritize -> Fix -> Prove. On phones it is a drawer.
+// Navigation (FYP-1 build): a simple flat list of pages. On phones it is a drawer.
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { getSupabase } from "@/lib/supabaseClient";
@@ -57,36 +56,11 @@ export default function Sidebar({ open = false, onClose }: { open?: boolean; onC
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <NavLink p={OVERVIEW} active={isActive(OVERVIEW)} onClick={onClose} />
 
-          <div className="mt-5 mb-2 px-2.5 text-xs font-medium text-muted">The security loop</div>
-          <ol className="relative">
-            {/* the rail that ties the five stages together */}
-            <span className="absolute left-[19px] top-3 bottom-3 w-px bg-edge" aria-hidden />
-            {STAGES.map((s) => {
-              const here = current.stage?.n === s.n;
-              return (
-                <li key={s.n} className="relative pb-3 last:pb-0">
-                  <div className="flex items-start gap-2.5 px-2.5 py-1">
-                    <span
-                      className={`relative z-10 mt-px h-[18px] w-[18px] shrink-0 rounded-full text-[11px] font-bold flex items-center justify-center border ${
-                        here ? "bg-accent text-on-accent border-accent" : "bg-panel text-muted border-edge"
-                      }`}
-                    >
-                      {s.n}
-                    </span>
-                    <div className="min-w-0 leading-tight">
-                      <div className={`text-[13px] font-semibold ${here ? "text-ink" : "text-ink/80"}`}>{s.name}</div>
-                      <div className="text-xs text-muted truncate">{s.blurb}</div>
-                    </div>
-                  </div>
-                  <div className="ml-7 mt-0.5 space-y-0.5">
-                    {s.pages.map((p) => (
-                      <NavLink key={p.href} p={p} active={isActive(p)} onClick={onClose} />
-                    ))}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
+          <div className="mt-2 space-y-0.5">
+            {STAGES.flatMap((st) => st.pages).map((p) => (
+              <NavLink key={p.href} p={p} active={isActive(p)} onClick={onClose} />
+            ))}
+          </div>
 
           <div className="mt-5 pt-4 border-t border-edge">
             <NavLink p={SETTINGS} active={isActive(SETTINGS)} onClick={onClose} />
@@ -109,7 +83,7 @@ export default function Sidebar({ open = false, onClose }: { open?: boolean; onC
             </div>
           )}
           <p className="text-xs text-muted mt-2 leading-relaxed">
-            Lab only: scans and fixes are limited to the authorized network scope.
+            Lab only: scans are limited to the authorized network scope.
           </p>
         </div>
       </aside>

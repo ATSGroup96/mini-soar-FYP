@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Play, RefreshCw, Wifi, WifiOff, Menu, Sun, Moon, HelpCircle, ChevronDown, ArrowRight } from "lucide-react";
 import { api } from "@/lib/api";
-import { pageFor, STAGES } from "@/lib/nav";
+import { pageFor } from "@/lib/nav";
 import { useTheme } from "@/lib/theme";
 import { useShell } from "@/components/AppShell";
 
@@ -34,8 +34,8 @@ export default function Topbar({ title }: { title: string }) {
   const [helpOpen, setHelpOpen] = useState(false);
 
   useEffect(() => {
-    // the guide is open the first time a page is visited, then it remembers
-    try { setHelpOpen(localStorage.getItem(helpKey) !== "closed"); } catch { setHelpOpen(true); }
+    // the guide is closed by default (simple view); it remembers if opened
+    try { setHelpOpen(localStorage.getItem(helpKey) === "open"); } catch { setHelpOpen(false); }
   }, [helpKey]);
 
   function toggleHelp() {
@@ -107,7 +107,7 @@ export default function Topbar({ title }: { title: string }) {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs text-muted">
               {stage ? (
-                <span>Step {stage.n} of {STAGES.length}: <span className="font-semibold text-ink/80">{stage.name}</span></span>
+                <span className="font-semibold text-ink/80">{stage.name}</span>
               ) : (
                 <span>Mini-SOAR</span>
               )}

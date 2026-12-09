@@ -45,3 +45,6 @@ npm-debug.log*
 Thumbs.db
 .idea/
 .vscode/
+
+# FYP-1 folder: the original data folder kept by setup-fyp1.ps1
+data.from-git/

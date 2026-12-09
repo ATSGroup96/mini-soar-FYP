@@ -5,7 +5,7 @@ import {
   ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip, CartesianGrid,
   BarChart, Bar, Cell, Legend,
 } from "recharts";
-import { ArrowRight, ShieldAlert, Server, Ticket, Wrench, Radar, CheckCircle2 } from "lucide-react";
+import { ArrowRight, ShieldAlert, Server, Radar, CheckCircle2 } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ConfigNotice from "@/components/ConfigNotice";
 import { useTable } from "@/lib/useData";
@@ -44,8 +44,6 @@ const GRADE_WORDS: Record<string, string> = {
 export default function DashboardPage() {
   const assets = useTable<any>("assets", { orderBy: "risk_score" });
   const vulns = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 1000 });
-  const tickets = useTable<any>("tickets");
-  const remediations = useTable<any>("remediations", { orderBy: "created_at" });
   // risk-trend tracking: one row per host and one for the whole network (asset_id = null)
   // after every scan. Both tables arrive with database migration 004.
   const history = useTable<any>("risk_history", { orderBy: "created_at", ascending: true, limit: 1000 });
@@ -66,9 +64,6 @@ export default function DashboardPage() {
   const kevCount = openVulns.filter((v) => v.in_kev).length;
   const criticalCount = openVulns.filter((v) => (v.severity || "") === "critical").length;
   const rogueCount = assets.rows.filter((a) => a.is_rogue).length;
-  const openTickets = tickets.rows.filter((t) => !["resolved", "rejected"].includes(t.status)).length;
-  const escalated = tickets.rows.filter((t) => t.status === "escalated" || (t.escalated && !["resolved", "rejected"].includes(t.status))).length;
-  const awaiting = remediations.rows.filter((r) => r.status === "dry_run").length;
   const grade = gradeFromScore(netScore);
 
   const trend = useMemo(() => {
@@ -112,16 +107,10 @@ export default function DashboardPage() {
 
   // the jobs waiting for a person, most urgent first
   const todo = [
-    awaiting > 0 && { icon: Wrench, tone: "high" as Tone, href: "/remediation",
-      text: `${awaiting} planned ${awaiting === 1 ? "fix is" : "fixes are"} waiting for admin approval` },
-    escalated > 0 && { icon: Ticket, tone: "critical" as Tone, href: "/tickets",
-      text: `${escalated} ${escalated === 1 ? "ticket is" : "tickets are"} past the deadline (escalated)` },
     kevCount > 0 && { icon: ShieldAlert, tone: "critical" as Tone, href: "/vulnerabilities",
       text: `${kevCount} open ${kevCount === 1 ? "finding is" : "findings are"} actively exploited in the wild (KEV)` },
     rogueCount > 0 && { icon: Server, tone: "high" as Tone, href: "/assets",
       text: `${rogueCount} ${rogueCount === 1 ? "device is" : "devices are"} not authorized yet` },
-    openTickets > 0 && { icon: Ticket, tone: "info" as Tone, href: "/tickets",
-      text: `${openTickets} open ${openTickets === 1 ? "ticket" : "tickets"} with a suggested fix` },
   ].filter(Boolean) as { icon: any; tone: Tone; href: string; text: string }[];
 
   const DOT: Record<string, string> = { critical: "bg-critical", high: "bg-high", info: "bg-info" };
@@ -153,13 +142,13 @@ export default function DashboardPage() {
                 )}
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Link href="/prioritization" className="btn btn-primary btn-sm">See what to fix first <ArrowRight size={14} /></Link>
-                <Link href="/vulnerabilities" className="btn btn-sm">All findings</Link>
+                <Link href="/vulnerabilities" className="btn btn-primary btn-sm">All findings <ArrowRight size={14} /></Link>
+                <Link href="/assets" className="btn btn-sm">Devices</Link>
               </div>
             </div>
           </section>
 
-          <Section title="Needs attention" sub={todo.length ? "Jobs waiting for someone, most urgent first." : undefined}>
+          <Section title="Needs attention" sub={todo.length ? "Things to look at first, most urgent first." : undefined}>
             {todo.length ? (
               <ul className="divide-y divide-edge -my-2">
                 {todo.map((t) => (
@@ -189,13 +178,13 @@ export default function DashboardPage() {
             sub="exploited in the wild" />
           <StatCard label="Critical findings" value={criticalCount} tone={criticalCount ? "critical" : "low"}
             sub={`of ${openVulns.length} open`} />
-          <StatCard label="Open tickets" value={openTickets} tone={openTickets ? "high" : "low"} icon={<Ticket size={15} />}
-            sub={escalated ? <span className="text-critical font-medium">{escalated} past deadline</span> : "none overdue"} />
+          <StatCard label="Open findings" value={openVulns.length} tone={openVulns.length ? "high" : "low"} icon={<ShieldAlert size={15} />}
+            sub="CVEs + Nuclei / NetExec" />
         </div>
 
         <div className="grid lg:grid-cols-3 gap-5">
           <Section className="lg:col-span-2" title="Risk trend"
-            sub="Network average risk (0-100, left) and open findings (right) after each scan. Going down = fixes are working.">
+            sub="Network average risk (0-100, left) and open findings (right) after each scan.">
             {trend.length ? (
               <ResponsiveContainer width="100%" height={250}>
                 <ComposedChart data={trend} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>

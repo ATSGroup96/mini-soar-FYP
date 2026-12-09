@@ -30,7 +30,7 @@ function WatchlistCard({ rows, error, reload }: { rows: any[]; error: string | n
     const { error: e } = await sb.from("cve_watchlist").insert({ cve_id: id, note: note.trim() || null });
     setBusy(false);
     if (e) { setMsg(explain(e)); return; }
-    setMsg(`${id} added. You get an alert (and a ticket) when a scan finds it.`);
+    setMsg(`${id} added. You get an alert when a scan finds it.`);
     setCve(""); setNote("");
     reload();
   }
@@ -46,7 +46,7 @@ function WatchlistCard({ rows, error, reload }: { rows: any[]; error: string | n
   return (
     <Section
       title={<span className="inline-flex items-center gap-2"><Eye size={16} className="text-accent-ink" /> CVE watchlist</span>}
-      sub="Add a CVE you are worried about. When any scan finds it you get an alert and a ticket, whatever its score.">
+      sub="Add a CVE you are worried about. When any scan finds it you get an alert, whatever its score.">
       <form className="flex flex-wrap gap-2 items-end" onSubmit={(e) => { e.preventDefault(); add(); }}>
         <div>
           <label className="label" htmlFor="wl-cve">CVE id</label>
