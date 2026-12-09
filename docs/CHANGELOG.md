@@ -5,6 +5,37 @@ Every change made to the project, newest first, in simple words. Each entry says
 
 ---
 
+## v17 — ML on real data (7-9 Dec 2026)
+
+**What changed:** the ML risk model no longer learns from made-up data. It learns from real
+public data and is tested on a year it never saw. Full details: `docs/ml/README.md`.
+
+- **Data** (`intel/`, `ml/real_dataset.py`): full NVD download (439,899 CVEs), CWE per CVE, EPSS
+  of past dates (`python -m intel.sync_epss --date ...`, table `epss_history`). Dataset: 803,823
+  rows; label = CISA added the CVE to KEV within 12 months. A leak was found and removed (before
+  2016 almost only KEV-listed CVEs have a CVSS v3 score); the dataset card checks it every time.
+- **Model** (`ml/kev_model.py`, `ml/train_kev.py`, `ml/metrics.py`): small PyTorch network,
+  settings chosen on validation only, 5 seeds, baselines EPSS / CVSS / Shimizu [3] / logistic
+  regression, bootstrap 95 % ranges. Round 1 (test 2025) lost to EPSS and is kept in
+  `docs/ml/results_round1.md`. Round 2 (train 2022-2024, validation 2025, unseen test Mar-Nov
+  2026): the final score (10 % model + 90 % EPSS) is clearly better than CVSS-only and the
+  Shimizu rule and on par with EPSS alone.
+- **Graphs** (`ml/plots.py`): 8 PNGs in `docs/ml/` and `ML_Graphs/`.
+- **Live score** (`ml/risk_score.py`): exploit points per band = real attack rate of 2025
+  (top 1 % 25, 1-5 % 5.6, 5-10 % 2.8, rest 1.5); confirmed KEV findings at least 80 (F), all
+  others at most 79; exact reasons. Old synthetic model removed (`ml/train.py`,
+  `ml/bootstrap_data.py`, `ml/model.py`).
+- **Tickets** (`soar/ticketing.py`): rule in `needs_ticket()`; one-time
+  `python -m soar.ticketing recheck [--apply]` closed 15 tickets below the rule (none deleted).
+- **Demo** (`python -m ml.demo_score [CVE ...]`): read-only live check on real CVEs.
+- **Tests:** 551 passed, 2 skipped. Test noise fixed (fake SSH server EOFError, short test JWT key).
+
+**What it means for you:** risk scores are data-driven and explainable; grade F now means
+"attacked in the wild". `run.bat update` no longer trains anything; `run.bat train` retrains on
+real data (about 20 minutes, needs the full NVD + EPSS snapshots).
+
+---
+
 ## v16 — Dashboard redesign (30 Nov 2026)
 
 UI only: no API call, table, permission or workflow changed. `tsc --noEmit` 0 errors.

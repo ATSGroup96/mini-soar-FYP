@@ -59,7 +59,7 @@ the user you created in Supabase → Authentication → Users.
 .venv\Scripts\python -m pytest                  # or directly (pip install -r requirements-dev.txt first)
 ```
 
-485 automated test cases in `tests/` cover every module and the full flow
+551 automated test cases in `tests/` cover every module and the full flow
 (scan → Nuclei/NetExec → tickets → Fix Impact Preview → approve with 2FA → fix over SSH →
 verify → re-scan → prediction checked → closed).
 They never read the real `.env`, never contact the real Supabase project and only
@@ -108,8 +108,10 @@ non-intrusive), read-only Windows SMB / RDP / WinRM posture checks (**NetExec**)
 default-credential checks. All findings share one format.
 **2 Vulnerability intelligence** — offline CVE matching (NVD in SQLite) with EPSS + CISA KEV
 prioritization (KEV → EPSS → CVSS), plus a CVE watch-list.
-**3 Risk analysis** — explainable PyTorch risk score (findings without a CVE are mapped to the
-same inputs), and **dependency-based patch prioritization** with a **Fix Impact Preview**
+**3 Risk analysis** — explainable risk score whose exploit part comes from a PyTorch model
+trained on real data (NVD + EPSS + CISA KEV, time split, tested on an unseen 2026 window;
+see `docs/ml/README.md`); confirmed KEV findings are always on top (grade F); findings without
+a CVE are mapped to the same inputs; and **dependency-based patch prioritization** with a **Fix Impact Preview**
 (method of Jiang et al. 2024, without a digital twin; see `docs/PATCH_PRIORITIZATION.md`).
 **4 Safe auto-remediation** — SSH fixes with dry-run, admin approval, TOTP 2FA (each code works
 once), a stored rollback, a post-fix check on the host, and the next scan checking the
@@ -205,22 +207,23 @@ Fill in, at minimum:
 **Windows:** `run.bat` (wraps `start.ps1`, uses `docker-compose.windows.yml`).  **Linux/macOS:** `./run.sh` or `./start.sh`.
 
 It checks Docker, creates `.env` if missing, builds the containers, offers to
-sync the CVE intel + train the ML model, starts everything, and opens the
-dashboard.
+sync the CVE intel, starts everything, and opens the dashboard. The trained exploit
+model ships with the project (`data/model/kev_mlp.pt` + `kev_meta.json`).
 
 Manual equivalent:
 ```bash
 docker compose build
 docker compose run --rm api python -m intel.cli init
 docker compose run --rm api python -m intel.cli sync-all   # NVD + EPSS + KEV
-docker compose run --rm api python -m ml.train             # train risk model
+# optional: retrain the exploit model (needs the full NVD + EPSS snapshots, docs/ml/README.md)
+# docker compose run --rm api python -m ml.real_dataset && docker compose run --rm api python -m ml.train_kev
 docker compose up -d --remove-orphans api soar dashboard
 ```
 - Dashboard → <http://localhost:3000>
 - API health → <http://localhost:8000/health>
 
-Until the ML model is trained, scoring uses a transparent fallback — everything
-still works.
+Without PyTorch or the model files, the exploit part falls back to the EPSS rule of
+Shimizu [3] (EPSS / 0.088) — everything still works.
 
 ---
 
@@ -350,8 +353,8 @@ mini-soar/
 ├── common/                     config, allowlist guard, API login check, crypto, audit, db, syslog
 ├── scanner/                    discovery, port/service, nuclei, netexec, default-creds, tls, uplink, cli
 ├── intel/                      NVD/EPSS/KEV sync + CVE matching
-├── ml/                         features, synthetic data, PyTorch model, train, scoring,
-│                               mapping of findings without a CVE
+├── ml/                         real dataset, exploit model (PyTorch), training, metrics,
+│                               graphs, live risk score, mapping of findings without a CVE
 ├── soar/                       remediation, approval, totp, worker, verify, ticketing,
 │                               patch prioritization + Fix Impact Preview
 ├── api/                        FastAPI gateway

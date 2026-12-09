@@ -76,7 +76,10 @@ class FakeTarget:
                             channel.sendall(out.encode())
                         channel.send_exit_status(rc)
                     finally:
-                        channel.close()
+                        try:
+                            channel.close()
+                        except (EOFError, OSError):
+                            pass        # the client already hung up: nothing left to close
                 threading.Thread(target=run, daemon=True).start()
                 return True
 

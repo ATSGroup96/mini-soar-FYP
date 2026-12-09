@@ -254,7 +254,7 @@ def test_local_jwt_check():
     assert auth._verify_local(good, secret) == "u1"
     for bad in (jwt.encode({"sub": "u1", "aud": "authenticated", "exp": int(_t.time()) - 5},
                            secret, algorithm="HS256"),                         # expired
-                jwt.encode({"sub": "u1", "aud": "authenticated"}, "other-secret-long-enough-x",
+                jwt.encode({"sub": "u1", "aud": "authenticated"}, "other-secret-that-is-long-enough-x",
                            algorithm="HS256"),                                 # forged
                 jwt.encode({"sub": "u1", "aud": "anon"}, secret, algorithm="HS256"),
                 "not-a-token"):
