@@ -50,7 +50,7 @@ if ($Command -eq "stop") { Dc down; exit 0 }
 if ($Command -eq "logs") { if ($Arg1) { Dc logs -f --tail 100 $Arg1 } else { Dc logs -f --tail 50 }; exit 0 }
 
 # --- .env present? -----------------------------------------------------------
-if (-not (Test-Path ".env")) { Bad ".env missing. Copy .env.example to .env and fill it (see docs\WINDOWS_ENGINE.md)."; exit 1 }
+if (-not (Test-Path ".env")) { Bad ".env missing. Copy .env.example to .env and fill it (see docs\WINDOWS_NATIVE.md)."; exit 1 }
 Ok ".env found"
 $envText = Get-Content ".env" -Raw
 if ($envText -notmatch "(?m)^\s*NETWORK_MODE\s*=\s*nat") {

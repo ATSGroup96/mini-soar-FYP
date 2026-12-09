@@ -1,5 +1,6 @@
 -- =============================================================================
--- Mini-SOAR migration 005 — dependency-based digital twin
+-- Mini-SOAR migration 005 — dependency model for Patch Prioritization (first version;
+-- its tables and columns were renamed in migration 006)
 -- Run ONCE in the Supabase SQL Editor on an existing DB. Safe to re-run.
 -- Fresh installs get this from schema.sql.
 --   * assets.criticality      : admin's weight per asset (critical/normal/low)

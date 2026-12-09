@@ -471,7 +471,7 @@ exception when duplicate_object then null; end $$;
 
 -- -----------------------------------------------------------------------------
 -- 005 + 006: patch prioritization, findings without a CVE, security fixes
--- (also shipped as supabase/migrations/005_digital_twin.sql + 006_proposal_alignment.sql)
+-- (also shipped as supabase/migrations/005_dependency_model.sql + 006_proposal_alignment.sql)
 -- -----------------------------------------------------------------------------
 
 -- 1) honeypot removed ------------------------------------------------------------

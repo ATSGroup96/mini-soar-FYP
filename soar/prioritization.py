@@ -17,7 +17,7 @@ What is kept from the paper
   * every candidate fix is tried on a copy of the model in memory ("virtual
     patch") and the fixes are ranked by how much they lower the network risk
 
-What is changed (and why) - see docs/PATCH_PRIORITIZATION.md
+What is changed (and why) - see the project report
   * CVS is the severity-weighted average of our exploit-aware finding risks
     (CVSS + EPSS + KEV + default passwords) instead of CVSS only
     (Jacobs et al. 2023: CVSS alone predicts exploitation poorly)
