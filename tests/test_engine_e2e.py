@@ -224,3 +224,13 @@ def test_mark_rogue_offline_does_nothing():
     h = make_host()
     engine._mark_rogue(h)
     assert "is_rogue" not in h
+
+
+def test_fyp1_build_scan_opens_no_tickets(lab, supa, monkeypatch):
+    """FYP-1 build: the scan does milestones 1-5 only, no tickets, no fix checks."""
+    monkeypatch.setattr(engine, "LATER_MILESTONES", False)
+    r = engine.run_scan([META_IP])
+    s = r["meta"]["summary"]
+    assert r["hosts"] and "tickets_opened" not in s and "fix_checks" not in s
+    assert supa.rows("tickets") == []
+    assert supa.rows("assets")[0]["risk_grade"] in ("D", "F")   # ML score still there

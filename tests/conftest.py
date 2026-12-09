@@ -123,6 +123,11 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(nuclei_scan, "binary", lambda: None)
     monkeypatch.setattr(netexec_check, "binary", lambda: None)
 
+    # --- 4b. FYP-1 build switches tickets / Fix Impact check off in the scan;
+    # the tests switch them on so that code stays tested
+    from scanner import engine as _engine
+    monkeypatch.setattr(_engine, "LATER_MILESTONES", True)
+
     # --- 5. dashboard logins: the token "t-<user id>" belongs to that user ------
     from common import auth
 

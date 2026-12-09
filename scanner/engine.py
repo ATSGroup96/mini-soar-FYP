@@ -23,6 +23,13 @@ from common import syslog_logger as slog
 
 from . import discovery, port_scan, default_creds, tls_check, uplink
 
+# FYP-1 evaluation build: the scan does only milestones 1-5 (discovery, scanning,
+# CVE matching, ML risk score). Ticketing / SLA (milestone 6) and the Fix Impact
+# Preview check (milestone 7) are switched off here on purpose; the tests switch
+# them on to keep that code checked. Set in code (not .env) so it cannot be
+# turned on by accident.
+LATER_MILESTONES = False
+
 
 def _iso(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
@@ -183,6 +190,26 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
 
     result = uplink.push_scan(scan_meta, host_results)
 
+    # milestones 6 + 7 (off in the FYP-1 build, see LATER_MILESTONES above)
+    if LATER_MILESTONES:
+        _later_milestones(scan_meta, host_results)
+
+    # the scan row was written before the ticket step: store the final summary
+    if result.get("scan_id"):
+        try:
+            from common.db import get_service_client
+            get_service_client().table("scans").update(
+                {"summary": scan_meta["summary"]}).eq("id", result["scan_id"]).execute()
+        except Exception:
+            pass
+
+    log_event("engine", "scan.finish", scope, scan_meta["summary"])
+    slog.send(f"=== SCAN DONE {scan_meta['summary']} ===", slog.NOTICE)
+    return {"meta": scan_meta, "uplink": result, "hosts": host_results}
+
+
+def _later_milestones(scan_meta: dict, host_results: list) -> None:
+    """Ticketing / SLA (milestone 6) and the Fix Impact Preview check (milestone 7)."""
     # open SLA-tracked tickets for high-priority findings + escalate overdue
     try:
         from soar.ticketing import (open_tickets_for_scan, escalate_overdue,
@@ -203,16 +230,3 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
         scan_meta["summary"]["fix_checks"] = evaluate_pending(host_results)
     except Exception as e:
         log_event("engine", "fix_preview.check.error", "", {"error": str(e)[:200]})
-
-    # the scan row was written before the ticket step: store the final summary
-    if result.get("scan_id"):
-        try:
-            from common.db import get_service_client
-            get_service_client().table("scans").update(
-                {"summary": scan_meta["summary"]}).eq("id", result["scan_id"]).execute()
-        except Exception:
-            pass
-
-    log_event("engine", "scan.finish", scope, scan_meta["summary"])
-    slog.send(f"=== SCAN DONE {scan_meta['summary']} ===", slog.NOTICE)
-    return {"meta": scan_meta, "uplink": result, "hosts": host_results}
