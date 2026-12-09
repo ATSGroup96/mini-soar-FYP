@@ -1,7 +1,6 @@
 # Mini-SOAR ML: exploitation model on real data
 
-One page for the team and the viva. The full explanation with every formula, graph and the
-viva questions is `MiniSOAR_ML_Explained.docx` in the project folder.
+One-page summary of the exploit model. Full numbers: `results.md`; data: `dataset_card.md`.
 
 ## What it answers
 For each CVE: will CISA add it to the Known Exploited Vulnerabilities list (KEV, confirmed real
@@ -30,7 +29,7 @@ Train 2022-2024, validation 2025, test 1 Mar - 1 Nov 2026 (never seen before the
 
 The final score is clearly better than CVSS-only and the Shimizu rule (95 % ranges above 0) and
 on par with EPSS alone. Round 1 (test 2025) lost to EPSS: `results_round1.md`. Full tables:
-`results.md`. Graphs: `*.png` here and in `ML_Graphs/`.
+`results.md`. Graphs: `*.png` in this folder.
 
 ## Live risk score (`ml/risk_score.py`)
 ```

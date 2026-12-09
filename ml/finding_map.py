@@ -19,7 +19,7 @@ findings (ml/risk_score.py, no retraining) each one gets:
                   like the scanner's own default-credential check
 
 The numbers are a design choice of this project (documented in
-docs/PATCH_PRIORITIZATION.md and the report), like the weights of the score.
+the report), like the weights of the score.
 """
 from __future__ import annotations
 
