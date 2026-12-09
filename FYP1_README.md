@@ -6,15 +6,17 @@ FYP-1 evaluation (end of January): **milestones 1–5, up to ML risk scoring**.
 | # | Milestone (proposal schedule) | Deliverable | Where to see it |
 |---|---|---|---|
 | 1 | Requirements & Literature Review | Requirement Document, Literature Review Summary | documents (separate) |
-| 2 | Architecture, Lab Setup & Database Design | Architecture & ER diagram, VirtualBox lab | `supabase/schema.sql`, lab 192.168.103.0/24, Settings → Network scope |
-| 3 | Scanner Engine (Scapy, Nmap, Nuclei, NetExec, Default Credentials) | Scanner module with allowlist safety | Assets, Vulnerabilities, TLS pages |
-| 4 | Offline Intelligence & CVE Matching | CVE matching engine & data sync scripts | Vulnerabilities page, `intel/` |
+| 2 | Architecture, Lab Setup & Database Design | Architecture & ER diagram, VirtualBox lab | `supabase/schema.sql`, lab 192.168.103.0/24 |
+| 3 | Scanner Engine (Scapy, Nmap, Nuclei, NetExec, Default Credentials) | Scanner module with allowlist safety | Assets + Vulnerabilities pages, Settings → Network scope (read-only) |
+| 4 | Offline Intelligence & CVE Matching | CVE matching engine & data sync scripts, CVE watch-list | Vulnerabilities page, `intel/` |
 | 5 | ML Risk Scoring | Risk engine | risk score + grade on Overview, Assets, Vulnerabilities |
 
 What is **not shown** in this build (FYP-2 work, still in branch `Feature_Test_Abdullah`):
 Patch Prioritization, Fix Impact Preview, Topology, Tickets, Remediation (SSH fixes,
-rollback), Audit page, PDF reports, push alerts (milestones 6-9).
-The engine code is the same; only the dashboard is simpler (5 pages).
+rollback, TOTP 2FA), rogue-device and change detection, TLS checker, Audit page,
+PDF reports, push alerts (milestones 6-9). A risk-trend graph is not in the proposal and is left out.
+The engine code is the same; only the dashboard is simpler (4 pages: Overview, Assets,
+Vulnerabilities, Settings).
 
 ## One-time set-up (no download, no install, no training)
 

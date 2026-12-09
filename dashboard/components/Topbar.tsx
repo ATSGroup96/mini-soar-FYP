@@ -57,7 +57,7 @@ export default function Topbar({ title }: { title: string }) {
       return false;
     }
     setScanning(false);
-    if (s.state === "done") { setMsgTone("ok"); setMsg(`Scan complete: ${s.meta?.host_count ?? 0} hosts, ${s.uplink?.rogue ?? 0} rogue.`); }
+    if (s.state === "done") { setMsgTone("ok"); setMsg(`Scan complete: ${s.meta?.host_count ?? 0} hosts.`); }
     if (s.state === "failed") { setMsgTone("bad"); setMsg(`Scan failed: ${s.error ?? "unknown error"}`); }
     return true;
   }

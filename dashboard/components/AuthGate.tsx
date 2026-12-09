@@ -1,7 +1,7 @@
 "use client";
 import { createContext, useContext, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { ShieldHalf, Radar, ShieldAlert, ListOrdered, Wrench, ScrollText, Lock } from "lucide-react";
+import { ShieldHalf, Radar, ShieldAlert, Lock } from "lucide-react";
 import { getSupabase, supabaseConfigured } from "@/lib/supabaseClient";
 
 const SessionCtx = createContext<Session | null>(null);
@@ -10,9 +10,6 @@ export const useSession = () => useContext(SessionCtx);
 const LOOP = [
   { icon: Radar, name: "Discover", text: "Find every device and open service on the lab network." },
   { icon: ShieldAlert, name: "Assess", text: "Match software to CVEs and score the risk with EPSS, KEV and ML." },
-  { icon: ListOrdered, name: "Prioritize", text: "Rank fixes by how much risk they remove from the whole network." },
-  { icon: Wrench, name: "Fix", text: "Run approved fixes with 2FA, verify them and undo on failure." },
-  { icon: ScrollText, name: "Prove", text: "Keep a tamper-evident audit trail and a PDF report." },
 ];
 
 export default function AuthGate({ children }: { children: React.ReactNode }) {
@@ -59,7 +56,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
           </div>
           <div>
             <h1 className="font-display text-[40px] leading-[1.1] font-semibold max-w-[16ch]">
-              Find the weak spots in your lab and fix them safely.
+              Find the weak spots in your lab and score their risk.
             </h1>
             <ol className="mt-10 space-y-5 max-w-md">
               {LOOP.map(({ icon: Icon, name, text }) => (

@@ -2,7 +2,7 @@
 // FYP-1 build: only Discover + Assess (milestones 1-5, up to ML scoring). The
 // page header shows the stage, a one-line purpose and "How this page works".
 import type { LucideIcon } from "lucide-react";
-import { LayoutDashboard, Server, ShieldAlert, Lock, Settings } from "lucide-react";
+import { LayoutDashboard, Server, ShieldAlert, Settings } from "lucide-react";
 
 export type PageInfo = {
   href: string;
@@ -32,10 +32,10 @@ export const STAGES: Stage[] = [
     pages: [
       {
         href: "/assets", label: "Assets", icon: Server,
-        purpose: "Every device the scans found, its risk grade, and whether it is approved to be here.",
+        purpose: "Every device the scans found, its operating system and its risk grade.",
         help: [
-          "A device seen for the first time is marked rogue until an admin presses Authorize.",
-          "If a known IP comes back with a different MAC address, it becomes rogue again (possible spoofing).",
+          "Devices are found with Scapy ARP and Nmap, only inside the authorized scope.",
+          "The grade comes from the worst finding on the device (A is safe, F is critical).",
         ],
         next: { href: "/vulnerabilities", label: "Check their vulnerabilities" },
       },
@@ -53,15 +53,6 @@ export const STAGES: Stage[] = [
           "Click a row to see why it got its score.",
           "Add a CVE to the watchlist to get an alert the moment a scan finds it.",
         ],
-        next: { href: "/tls", label: "Check TLS certificates" },
-      },
-      {
-        href: "/tls", label: "TLS certificates", icon: Lock,
-        purpose: "Certificates found on encrypted services, and which ones are expired, self-signed or weak.",
-        help: [
-          "Checked on every scan for HTTPS, mail, LDAP and database ports.",
-          "Red = expired, orange = expires within 30 days.",
-        ],
       },
     ],
   },
@@ -69,10 +60,9 @@ export const STAGES: Stage[] = [
 
 export const SETTINGS: PageInfo = {
   href: "/settings", label: "Settings", icon: Settings,
-  purpose: "Engine health, the network the engine may touch, users and 2FA.",
+  purpose: "Engine health, the network the engine may scan, and users.",
   help: [
-    "Network scope limits every scan and fix. Only an admin with 2FA can change it.",
-    "Set up 2FA here before changing the network scope.",
+    "The network scope (allow-list) limits every scan. It is set on the engine in .env.",
   ],
 };
 

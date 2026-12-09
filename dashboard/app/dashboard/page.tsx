@@ -2,32 +2,16 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import {
-  ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip, CartesianGrid,
-  BarChart, Bar, Cell, Legend,
+  ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, Cell,
 } from "recharts";
-import { ArrowRight, ShieldAlert, Server, Radar, CheckCircle2 } from "lucide-react";
+import { ArrowRight, ShieldAlert, Server, CheckCircle2 } from "lucide-react";
 import Topbar from "@/components/Topbar";
 import ConfigNotice from "@/components/ConfigNotice";
 import { useTable } from "@/lib/useData";
 import { useColors } from "@/lib/theme";
 import {
-  StatCard, GradeBadge, SeverityBadge, KevBadge, RiskBar, Empty, Section, Badge, Term, fmtTime, type Tone,
+  StatCard, GradeBadge, SeverityBadge, KevBadge, RiskBar, Empty, Section, Badge, Term, type Tone,
 } from "@/lib/ui";
-
-const CHANGE_LABEL: Record<string, string> = {
-  new_asset: "New device",
-  port_opened: "Port opened",
-  port_closed: "Port closed",
-  version_changed: "Version changed",
-  mac_changed: "MAC changed",
-};
-const CHANGE_TONE: Record<string, Tone> = {
-  new_asset: "high",
-  port_opened: "medium",
-  port_closed: "low",
-  version_changed: "info",
-  mac_changed: "critical",
-};
 
 function gradeFromScore(s: number) {
   if (s >= 80) return "F";
@@ -44,10 +28,6 @@ const GRADE_WORDS: Record<string, string> = {
 export default function DashboardPage() {
   const assets = useTable<any>("assets", { orderBy: "risk_score" });
   const vulns = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 1000 });
-  // risk-trend tracking: one row per host and one for the whole network (asset_id = null)
-  // after every scan. Both tables arrive with database migration 004.
-  const history = useTable<any>("risk_history", { orderBy: "created_at", ascending: true, limit: 1000 });
-  const changes = useTable<any>("asset_changes", { orderBy: "created_at", limit: 12 });
   const c = useColors();
 
   const netScore = useMemo(() => {
@@ -63,20 +43,7 @@ export default function DashboardPage() {
   );
   const kevCount = openVulns.filter((v) => v.in_kev).length;
   const criticalCount = openVulns.filter((v) => (v.severity || "") === "critical").length;
-  const rogueCount = assets.rows.filter((a) => a.is_rogue).length;
   const grade = gradeFromScore(netScore);
-
-  const trend = useMemo(() => {
-    return history.rows
-      .filter((h: any) => h.asset_id == null)
-      .slice(-30)
-      .map((h: any) => ({
-        t: (h.created_at || "").slice(5, 16).replace("T", " "),
-        risk: Number(h.risk_score) || 0,
-        vulns: h.open_vulns || 0,
-        grade: h.risk_grade || "",
-      }));
-  }, [history.rows]);
 
   const ipOf = useMemo(() => {
     const m: Record<string, string> = {};
@@ -109,8 +76,6 @@ export default function DashboardPage() {
   const todo = [
     kevCount > 0 && { icon: ShieldAlert, tone: "critical" as Tone, href: "/vulnerabilities",
       text: `${kevCount} open ${kevCount === 1 ? "finding is" : "findings are"} actively exploited in the wild (KEV)` },
-    rogueCount > 0 && { icon: Server, tone: "high" as Tone, href: "/assets",
-      text: `${rogueCount} ${rogueCount === 1 ? "device is" : "devices are"} not authorized yet` },
   ].filter(Boolean) as { icon: any; tone: Tone; href: string; text: string }[];
 
   const DOT: Record<string, string> = { critical: "bg-critical", high: "bg-high", info: "bg-info" };
@@ -172,7 +137,7 @@ export default function DashboardPage() {
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard label="Devices" value={assets.rows.length} icon={<Server size={15} />}
-            sub={rogueCount ? <span className="text-high font-medium">{rogueCount} not authorized</span> : "all authorized"}
+            sub="found by the last scan"
             tone="default" />
           <StatCard label="On CISA KEV" term="kev" value={kevCount} tone={kevCount ? "critical" : "low"}
             sub="exploited in the wild" />
@@ -182,35 +147,7 @@ export default function DashboardPage() {
             sub="CVEs + Nuclei / NetExec" />
         </div>
 
-        <div className="grid lg:grid-cols-3 gap-5">
-          <Section className="lg:col-span-2" title="Risk trend"
-            sub="Network average risk (0-100, left) and open findings (right) after each scan.">
-            {trend.length ? (
-              <ResponsiveContainer width="100%" height={250}>
-                <ComposedChart data={trend} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={c.accent} stopOpacity={0.3} />
-                      <stop offset="100%" stopColor={c.accent} stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={c.edge} vertical={false} />
-                  <XAxis dataKey="t" stroke={c.muted} fontSize={11} tickLine={false} />
-                  <YAxis yAxisId="risk" stroke={c.muted} fontSize={11} domain={[0, 100]} tickLine={false} />
-                  <YAxis yAxisId="n" orientation="right" stroke={c.muted} fontSize={11} tickLine={false} allowDecimals={false} />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ fontSize: 12, color: c.muted }} />
-                  <Area yAxisId="risk" type="monotone" dataKey="risk" stroke={c.accent} strokeWidth={2} fill="url(#g)" name="Network risk" />
-                  <Line yAxisId="n" type="monotone" dataKey="vulns" stroke={c.high} strokeWidth={2} dot={false} name="Open findings" />
-                </ComposedChart>
-              </ResponsiveContainer>
-            ) : (
-              <Empty msg={history.error ? "Risk history is not stored yet" : "No risk history yet"}
-                hint={history.error
-                  ? "Run supabase/migrations/004_trend_changes.sql once in Supabase."
-                  : "Each scan adds a point. Run a scan to start the trend."} />
-            )}
-          </Section>
+        <div className="grid gap-5">
           <Section title="Open findings by severity">
             {vulns.rows.length ? (
               <ResponsiveContainer width="100%" height={250}>
@@ -232,7 +169,7 @@ export default function DashboardPage() {
           </Section>
         </div>
 
-        <div className="grid xl:grid-cols-2 gap-5">
+        <div className="grid gap-5">
           <Section flush title="Top risks" sub="Highest ML risk first, one row per CVE. Confirmed versions come first."
             actions={<Link href="/vulnerabilities" className="btn btn-ghost btn-sm">All findings <ArrowRight size={14} /></Link>}>
             {topVulns.length ? (
@@ -272,42 +209,6 @@ export default function DashboardPage() {
             )}
           </Section>
 
-          <Section flush title="Recent changes" sub="What changed on the network between scans (change detection).">
-            {changes.rows.length ? (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th className="th">When</th><th className="th">Device</th>
-                      <th className="th">Change</th><th className="th">Detail</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {changes.rows.map((ch: any) => (
-                      <tr key={ch.id} className="row-hover">
-                        <td className="td text-xs text-muted whitespace-nowrap">{fmtTime(ch.created_at)}</td>
-                        <td className="td"><span className="ident">{ipOf[ch.asset_id] ? String(ipOf[ch.asset_id]).split("/")[0] : "–"}</span></td>
-                        <td className="td">
-                          <Badge tone={CHANGE_TONE[ch.kind] || "info"}>{CHANGE_LABEL[ch.kind] || ch.kind}</Badge>
-                        </td>
-                        <td className="td text-sm">
-                          {ch.port != null && <span className="ident">port {ch.port} </span>}
-                          {ch.detail?.service && <span className="text-muted">({ch.detail.service}) </span>}
-                          {ch.detail?.from && <span className="text-muted">{ch.detail.from} → {ch.detail.to}</span>}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty msg={changes.error ? "Changes are not stored yet" : "No changes recorded yet"}
-                hint={changes.error
-                  ? "Run supabase/migrations/004_trend_changes.sql once in Supabase."
-                  : "Changes appear from the second scan of a device."}
-                action={!changes.error ? <span className="inline-flex items-center gap-1.5 text-xs text-muted"><Radar size={14} /> Use Run scan above</span> : undefined} />
-            )}
-          </Section>
         </div>
       </div>
     </div>
