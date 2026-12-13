@@ -118,7 +118,7 @@ function Reasons({ reasons }: { reasons: string[] }) {
 const TOOL_LABEL: Record<string, string> = { cve: "Nmap + CVE match", nuclei: "Nuclei", netexec: "NetExec" };
 
 export default function VulnPage() {
-  const { rows } = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 1000 });
+  const { rows } = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 5000 });
   const watch = useTable<any>("cve_watchlist", { orderBy: "created_at" });
   const assets = useTable<any>("assets");
   const services = useTable<any>("services", { limit: 2000 });

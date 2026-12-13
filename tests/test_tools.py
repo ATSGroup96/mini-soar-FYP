@@ -39,8 +39,9 @@ class Done:
 # ---- Nuclei ------------------------------------------------------------------------
 def test_targets_only_from_this_hosts_open_tcp_ports():
     t = nuclei_scan.build_targets(META_IP, SVC)
-    assert t == sorted({f"http://{META_IP}:80", f"https://{META_IP}:443", f"{META_IP}:80",
-                        f"{META_IP}:443", f"{META_IP}:445"})               # no UDP 53
+    # one URL per web port + the bare IP once (not one target per port: too slow)
+    assert t == sorted({f"http://{META_IP}:80", f"https://{META_IP}:443", META_IP})
+    assert nuclei_scan.build_targets(META_IP, [SVC[3]]) == []            # only UDP: nothing
 
 
 def test_command_is_non_intrusive():
@@ -51,7 +52,9 @@ def test_command_is_non_intrusive():
     assert {"dos", "fuzz", "intrusive", "osint", "brute-force"} <= set(etags)
     # no exploit-style checks (proposal: non-intrusive only)
     assert {"rce", "sqli", "lfi", "rfi", "traversal", "file-upload"} <= set(etags)
-    assert "default-login" in cmd[cmd.index("-tags") + 1]
+    tags = cmd[cmd.index("-tags") + 1].split(",")
+    assert "default-login" in tags and "panel" in tags
+    assert "cve" not in tags                     # CVEs come from the offline matcher
 
 
 def test_parse_keeps_real_findings_for_this_host_only():
@@ -63,6 +66,8 @@ def test_parse_keeps_real_findings_for_this_host_only():
                     cve="CVE-2011-2523", cvss=9.8, matched=f"{META_IP}:21"),
         nuclei_line("x", "high", host="192.168.56.250"),                      # another host
         nuclei_line("tomcat-panel", "info", port=8180, tags=("panel",)),      # duplicate
+        nuclei_line("http-missing-security-headers", "info",
+                    tags=("misconfig", "headers", "generic")),                # dropped: noise
         "not json", "",
     ])
     f = {x["finding_key"]: x for x in nuclei_scan.parse_jsonl(out, META_IP)}
@@ -301,8 +306,9 @@ def test_old_database_still_stores_cve_findings(lab, supa, set_env, monkeypatch)
     real = fakes._Query.execute
 
     def old_db(self):
-        if self._table == "vulnerabilities" and self._op in ("insert", "update") and \
-                "finding_key" in (self._payload or {}):
+        payload = self._payload if isinstance(self._payload, list) else [self._payload or {}]
+        if self._table == "vulnerabilities" and self._op in ("insert", "update", "upsert") and \
+                any("finding_key" in row for row in payload):
             raise RuntimeError("column finding_key does not exist")
         return real(self)
     monkeypatch.setattr(fakes._Query, "execute", old_db)

@@ -7,6 +7,7 @@ Usage:
   python -m scanner.cli verify-audit
   python -m scanner.cli verify-bundles
   python -m scanner.cli show-scope
+  python -m scanner.cli clear-results [--all] [--yes]
 """
 from __future__ import annotations
 
@@ -126,6 +127,33 @@ def _cmd_verify_bundles(_args) -> int:
     return 0 if not r["bad"] else 2
 
 
+def _cmd_clear_results(args) -> int:
+    from . import engine
+    from .clear_results import NotConfigured, clear_results
+    if engine.scan_running():
+        console.print("[yellow]A scan is running. Wait for it to finish, then clear.[/yellow]")
+        return 2
+    what = ("ALL devices and all scan results" if args.all else
+            "all scan results (ports, vulnerabilities, TLS, history, scans); devices are kept")
+    console.print(f"[bold red]This deletes {what} from the cloud database.[/bold red]")
+    console.print("The audit log and the encrypted scan files on this PC are kept.")
+    if not args.yes:
+        try:
+            answer = input("Type DELETE to confirm: ")
+        except EOFError:
+            answer = ""
+        if answer.strip() != "DELETE":
+            console.print("Cancelled. Nothing was deleted.")
+            return 1
+    try:
+        deleted = clear_results(keep_devices=not args.all)
+    except NotConfigured as e:
+        console.print(f"[red]{e}[/red]")
+        return 1
+    console.print("[green]Cleared.[/green] " + ", ".join(f"{t}: {n}" for t, n in deleted.items()))
+    return 0
+
+
 def _cmd_verify_audit(_args) -> int:
     from common.audit import verify_chain
     ok, n, msg = verify_chain()
@@ -150,6 +178,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("verify-audit", help="verify audit hash chain").set_defaults(func=_cmd_verify_audit)
     sub.add_parser("verify-bundles", help="verify the signature of every stored scan bundle"
                    ).set_defaults(func=_cmd_verify_bundles)
+
+    p_clear = sub.add_parser("clear-results", help="delete previous scan results (asks first)")
+    p_clear.add_argument("--all", action="store_true", help="also delete the devices")
+    p_clear.add_argument("--yes", action="store_true", help="do not ask (tests / scripts)")
+    p_clear.set_defaults(func=_cmd_clear_results)
 
     args = parser.parse_args(argv)
     try:

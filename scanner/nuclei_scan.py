@@ -19,6 +19,13 @@ non-intrusive check modes only"):
   * no update check (-duc), rate-limited, short timeouts, one host at a time
   * targets are built in code from the host's own IP and its open ports, after
     assert_in_scope(); every result whose host is not that IP is dropped
+  * targets: a URL per web port, plus the bare IP ONCE. Network / JavaScript
+    templates (SSH, VNC, PostgreSQL default logins...) carry their own port, so
+    one IP target covers them; one target per port made the run ~10x longer
+    than the timeout and nothing was reported
+  * CVEs are not Nuclei's job here (the proposal gives it misconfigurations,
+    exposed panels and default logins; CVEs come from the offline matcher), so
+    the "cve" tag is not run: that also keeps the run short
 
 Needs the nuclei binary (Docker image / run.bat update install it) and its
 templates (downloaded once, like the NVD data). Missing binary = skipped.
@@ -38,12 +45,13 @@ from common.allowlist import assert_in_scope
 from common.audit import log_event
 from common import syslog_logger as slog
 
-RUN_TAGS = "misconfig,exposure,panel,default-login,unauth,cve,network"
+RUN_TAGS = "misconfig,exposure,panel,default-login,unauth,network"
 EXCLUDE_TAGS = ("dos,fuzz,fuzzing,intrusive,osint,brute-force,bruteforce,headless,"
                 "rce,sqli,lfi,rfi,xxe,ssti,injection,deserialization,file-upload,traversal")
 SEVERITIES = "low,medium,high,critical"
 # exposed admin panels are reported by Nuclei as "info"; keep only those
-INFO_TAGS_KEPT = {"panel", "default-login", "exposure", "misconfig"}
+# (an "info" misconfig is mostly a missing HTTP header: noise, not a finding)
+INFO_TAGS_KEPT = {"panel", "default-login", "exposure"}
 WEB_NAMES = ("http", "https", "http-proxy", "http-alt", "ssl/http", "https-alt")
 TLS_PORTS = (443, 8443, 9443)
 
@@ -70,14 +78,17 @@ def available() -> bool:
 
 
 def _timeout() -> int:
+    """Seconds Nuclei may run per host (NUCLEI_TIMEOUT in .env). Default 900:
+    on Metasploitable the full non-intrusive run takes about 10 minutes."""
     try:
-        return max(60, int(os.environ.get("NUCLEI_TIMEOUT", "600") or 600))
+        return max(60, int(os.environ.get("NUCLEI_TIMEOUT", "900") or 900))
     except ValueError:
-        return 600
+        return 900
 
 
 def build_targets(ip: str, services) -> list[str]:
-    """http(s)://ip:port for web services, ip:port for every other open TCP port."""
+    """http(s)://ip:port for each web service, plus the bare ip once (for the
+    network templates, which bring their own ports). [] when no TCP port is open."""
     out: list[str] = []
     for s in services:
         port = getattr(s, "port", None) if not isinstance(s, dict) else s.get("port")
@@ -91,7 +102,7 @@ def build_targets(ip: str, services) -> list[str]:
         if name in WEB_NAMES or "http" in name:
             scheme = "https" if ("https" in name or "ssl" in name or port in TLS_PORTS) else "http"
             out.append(f"{scheme}://{ip}:{port}")
-        out.append(f"{ip}:{port}")
+        out.append(ip)
     return sorted(set(out))
 
 

@@ -5,9 +5,13 @@ import { getSupabase, supabaseConfigured } from "./supabaseClient";
 type Opts = {
   orderBy?: string;
   ascending?: boolean;
-  limit?: number;
+  limit?: number;      // most rows to show (read page by page)
   realtime?: boolean;
 };
+
+// Supabase returns at most 1000 rows per request, so bigger tables are read
+// page by page (one Metasploitable scan alone has 1000+ findings)
+const PAGE = 1000;
 
 export function useTable<T = any>(table: string, opts: Opts = {}) {
   const { orderBy, ascending = false, limit = 500, realtime = true } = opts;
@@ -21,11 +25,24 @@ export function useTable<T = any>(table: string, opts: Opts = {}) {
       setLoading(false);
       return;
     }
-    let q = sb.from(table).select("*").limit(limit);
-    if (orderBy) q = q.order(orderBy, { ascending });
-    const { data, error } = await q;
-    if (error) setError(error.message);
-    else setRows((data as T[]) || []);
+    let all: T[] = [];
+    for (let from = 0; from < limit; from += PAGE) {
+      const to = Math.min(from + PAGE, limit) - 1;
+      let q = sb.from(table).select("*");
+      if (orderBy) q = q.order(orderBy, { ascending });
+      // a second, unique sort key keeps the pages from overlapping on ties
+      q = q.order("id", { ascending: true }).range(from, to);
+      const { data, error } = await q;
+      if (error) {
+        setError(error.message);
+        setLoading(false);
+        return;
+      }
+      all = all.concat((data as T[]) || []);
+      if (!data || data.length < to - from + 1) break;     // last page
+    }
+    setError(null);
+    setRows(all);
     setLoading(false);
   }, [table, orderBy, ascending, limit]);
 

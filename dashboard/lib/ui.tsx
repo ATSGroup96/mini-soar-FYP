@@ -56,15 +56,16 @@ const GRADE_COLOR: Record<string, string> = {
   F: "text-critical border-critical/50 bg-critical/10",
 };
 
-export function GradeBadge({ grade, size = "md" }: { grade?: string; size?: "md" | "lg" }) {
-  const g = (grade || "A").toUpperCase();
+export function GradeBadge({ grade, size = "md" }: { grade?: string | null; size?: "md" | "lg" }) {
+  // no grade = not scored yet (new device, or results cleared): a dash, not "A"
+  const g = grade ? grade.toUpperCase() : "–";
   const dim = size === "lg" ? "h-20 w-20 text-5xl rounded-xl" : "h-9 w-9 text-lg rounded-lg";
   return (
     <span
       className={`inline-flex shrink-0 items-center justify-center border-2 font-display font-bold ${dim} ${
-        GRADE_COLOR[g] || GRADE_COLOR.A
+        GRADE_COLOR[g] || "text-muted border-edge bg-panel2"
       }`}
-      title={`Risk grade ${g} (A = low risk, F = critical)`}
+      title={grade ? `Risk grade ${g} (A = low risk, F = critical)` : "Not scored yet: run a scan"}
     >
       {g}
     </span>

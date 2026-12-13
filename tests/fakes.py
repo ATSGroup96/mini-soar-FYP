@@ -122,6 +122,8 @@ class _Query:
         self._db.calls.append((self._table, self._op))
         if self._table in self._db.fail_tables:
             raise RuntimeError(f"simulated Supabase failure on {self._table}")
+        if isinstance(self._payload, list) and self._table in self._db.fail_bulk:
+            raise RuntimeError(f"simulated bulk-write failure on {self._table}")
         rows = self._db.tables.setdefault(self._table, [])
 
         if self._op == "select":
@@ -137,6 +139,8 @@ class _Query:
 
         if self._op == "insert":
             payloads = self._payload if isinstance(self._payload, list) else [self._payload]
+            if isinstance(self._payload, list):
+                self._db.bulk_calls.append((self._table, "insert", len(payloads)))
             new = [self._new_row(p) for p in payloads]
             for n in new:
                 for keys in UNIQUE.get(self._table, []):
@@ -156,18 +160,24 @@ class _Query:
 
         if self._op == "upsert":
             keys = [k.strip() for k in (self._conflict or "id").split(",")]
-            payload = self._payload
-            existing = None
-            # like Postgres: a NULL in a unique key never conflicts
-            if all(payload.get(k) is not None for k in keys):
-                existing = next((r for r in rows
-                                 if all(r.get(k) == payload.get(k) for k in keys)), None)
-            if existing:
-                existing.update(copy.deepcopy(payload))
-                return _Result([copy.deepcopy(existing)])
-            new = self._new_row(payload)
-            rows.append(new)
-            return _Result([copy.deepcopy(new)])
+            payloads = self._payload if isinstance(self._payload, list) else [self._payload]
+            if isinstance(self._payload, list):
+                self._db.bulk_calls.append((self._table, "upsert", len(payloads)))
+            out = []
+            for payload in payloads:
+                existing = None
+                # like Postgres: a NULL in a unique key never conflicts
+                if all(payload.get(k) is not None for k in keys):
+                    existing = next((r for r in rows
+                                     if all(r.get(k) == payload.get(k) for k in keys)), None)
+                if existing:
+                    existing.update(copy.deepcopy(payload))
+                    out.append(copy.deepcopy(existing))
+                else:
+                    new = self._new_row(payload)
+                    rows.append(new)
+                    out.append(copy.deepcopy(new))
+            return _Result(out)
 
         if self._op == "delete":
             gone = [r for r in rows if self._match(r)]
@@ -182,6 +192,8 @@ class FakeSupabase:
         self.tables: dict[str, list[dict]] = {}
         self.calls: list[tuple[str, str]] = []
         self.fail_tables: set[str] = set()
+        self.bulk_calls: list[tuple[str, str, int]] = []   # (table, op, rows) of list writes
+        self.fail_bulk: set[str] = set()     # tables whose list writes fail (one-by-one works)
 
     def table(self, name: str) -> _Query:
         return _Query(self, name)
