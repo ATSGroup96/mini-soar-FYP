@@ -127,61 +127,73 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
 
     live = discovery.discover(targets)
     host_results: list[dict] = []
+    # live results: each finished stage of a host is shown on the dashboard at
+    # once (scanner/uplink.push_progress); the final upload below completes it
+    live_ctx = {"scope": scope, "started_at": _iso(started)}
 
-    for host in live:
-        hs = port_scan.scan_host(host.ip, mac=host.mac, full_ports=full_ports)
-        services = [vars(svc) for svc in hs.services]
+    try:
+        for host in live:
+            hs = port_scan.scan_host(host.ip, mac=host.mac, full_ports=full_ports)
+            services = [vars(svc) for svc in hs.services]
+            host_result = {
+                "ip": hs.ip, "mac": hs.mac, "hostname": hs.hostname,
+                "os_guess": hs.os_guess, "os_accuracy": hs.os_accuracy,
+                "services": services, "tls": [], "default_creds": [],
+                # False when nmap failed or timed out: "no open ports" then proves
+                # nothing, and the upload / ticket steps leave this host untouched
+                "scan_ok": hs.scan_ok,
+            }
 
-        # default-credential hygiene check
-        creds = default_creds.check_host(host.ip, hs.services)
-        cred_ports = {c.port for c in creds}
-        for svc in services:
-            if svc["port"] in cred_ports:
-                svc["has_default_cred"] = True
+            # stage 1: ports + versions -> CVE matches -> ML score (about 1-2 minutes)
+            _try_cve_match(host_result)   # Part 3 (optional)
+            _mark_rogue(host_result)
+            _try_ml_score(host_result)    # Part 4 (optional)
+            uplink.push_progress(live_ctx, host_result, "ports")
 
-        # TLS certificate inspection
-        certs = [vars(c) for c in tls_check.check_host(host.ip, hs.services)]
+            # stage 2: default-credential hygiene check
+            creds = default_creds.check_host(host.ip, hs.services)
+            cred_ports = {c.port for c in creds}
+            for svc in services:
+                if svc["port"] in cred_ports:
+                    svc["has_default_cred"] = True
+            host_result["default_creds"] = [vars(c) for c in creds]
+            if creds:
+                _try_ml_score(host_result)
+                uplink.push_progress(live_ctx, host_result, "default_creds")
 
-        # Nuclei (misconfig / panels / default logins) + NetExec (SMB / RDP / WinRM)
-        extra = _try_tools(host.ip, hs.services) if hs.scan_ok else []
+            # stage 3: TLS certificates, Nuclei (misconfig / panels / default logins)
+            # + NetExec (SMB / RDP / WinRM); written by the final upload
+            host_result["tls"] = [vars(c) for c in tls_check.check_host(host.ip, hs.services)]
+            extra = _try_tools(host.ip, hs.services) if hs.scan_ok else []
+            if extra:
+                # one finding format: tool findings join the CVE matches
+                from ml.finding_map import merge_into_host
+                host_result["tool_findings"] = merge_into_host(host_result, extra)
+                _try_ml_score(host_result)
 
-        host_result = {
-            "ip": hs.ip, "mac": hs.mac, "hostname": hs.hostname,
-            "os_guess": hs.os_guess, "os_accuracy": hs.os_accuracy,
-            "services": services, "tls": certs,
-            "default_creds": [vars(c) for c in creds],
-            # False when nmap failed or timed out: "no open ports" then proves
-            # nothing, and the upload / ticket steps leave this host untouched
-            "scan_ok": hs.scan_ok,
+            host_results.append(host_result)
+
+        finished = time.time()
+        scan_meta = {
+            "scope": scope, "started_at": _iso(started),
+            "finished_at": _iso(finished), "host_count": len(host_results),
+            "status": "completed",
+            "summary": {
+                "live_hosts": len(host_results),
+                "open_services": sum(len(h["services"]) for h in host_results),
+                "default_cred_hits": sum(len(h["default_creds"]) for h in host_results),
+                "tool_findings": sum(h.get("tool_findings", 0) for h in host_results),
+                # hosts whose port scan failed or timed out (nothing is closed for them)
+                "failed_hosts": sum(1 for h in host_results if not h.get("scan_ok", True)),
+                "duration_sec": round(finished - started, 1),
+            },
         }
 
-        _try_cve_match(host_result)   # Part 3 (optional)
-        if extra:
-            # one finding format: tool findings join the CVE matches
-            from ml.finding_map import merge_into_host
-            host_result["tool_findings"] = merge_into_host(host_result, extra)
-        _mark_rogue(host_result)
-        _try_ml_score(host_result)    # Part 4 (optional)
-
-        host_results.append(host_result)
-
-    finished = time.time()
-    scan_meta = {
-        "scope": scope, "started_at": _iso(started),
-        "finished_at": _iso(finished), "host_count": len(host_results),
-        "status": "completed",
-        "summary": {
-            "live_hosts": len(host_results),
-            "open_services": sum(len(h["services"]) for h in host_results),
-            "default_cred_hits": sum(len(h["default_creds"]) for h in host_results),
-            "tool_findings": sum(h.get("tool_findings", 0) for h in host_results),
-            # hosts whose port scan failed or timed out (nothing is closed for them)
-            "failed_hosts": sum(1 for h in host_results if not h.get("scan_ok", True)),
-            "duration_sec": round(finished - started, 1),
-        },
-    }
-
-    result = uplink.push_scan(scan_meta, host_results)
+        result = uplink.push_scan(scan_meta, host_results, scan_id=live_ctx.get("scan_id"))
+    except BaseException as e:
+        # a crash after live results were written: the scan row must not stay "running"
+        uplink.mark_scan_failed(live_ctx, e)
+        raise
 
     # open SLA-tracked tickets for high-priority findings + escalate overdue
     try:

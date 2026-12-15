@@ -19,6 +19,7 @@
   .\run.bat test                   run the automated test suite (tests\)
   .\run.bat train                  rebuild the ML dataset + retrain the exploit model (~20 min)
   .\run.bat totp-reset <email>     remove a user's 2FA so they can enrol again
+  .\run.bat clear-results [all]    delete previous scan results (asks first; "all" = devices too)
 
   start.ps1 / run.bat call this script automatically when .env says NETWORK_MODE=native.
 #>
@@ -310,6 +311,12 @@ if ($Command -eq "test") {
     & $Py -m pip install -r requirements-dev.txt --quiet
   }
   & $Py -m pytest
+  exit $LASTEXITCODE
+}
+if ($Command -eq "clear-results") {
+  # delete previous scan results from the cloud (asks for DELETE first); "all" = devices too
+  if ($Arg1 -eq "all") { & $Py -m scanner.cli clear-results --all }
+  else                 { & $Py -m scanner.cli clear-results }
   exit $LASTEXITCODE
 }
 if ($Command -eq "train") { & $Py -m ml.real_dataset; if ($LASTEXITCODE -eq 0) { & $Py -m ml.train_kev }; exit $LASTEXITCODE }

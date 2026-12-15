@@ -43,7 +43,7 @@ const GRADE_WORDS: Record<string, string> = {
 
 export default function DashboardPage() {
   const assets = useTable<any>("assets", { orderBy: "risk_score" });
-  const vulns = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 1000 });
+  const vulns = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 5000 });
   const tickets = useTable<any>("tickets");
   const remediations = useTable<any>("remediations", { orderBy: "created_at" });
   // risk-trend tracking: one row per host and one for the whole network (asset_id = null)
@@ -52,11 +52,12 @@ export default function DashboardPage() {
   const changes = useTable<any>("asset_changes", { orderBy: "created_at", limit: 12 });
   const c = useColors();
 
+  // only devices that have a score count (after "clear-results" none have one yet)
+  const scored = useMemo(() => assets.rows.filter((x) => x.risk_score != null), [assets.rows]);
   const netScore = useMemo(() => {
-    const a = assets.rows;
-    if (!a.length) return 0;
-    return a.reduce((s, x) => s + (x.risk_score || 0), 0) / a.length;
-  }, [assets.rows]);
+    if (!scored.length) return 0;
+    return scored.reduce((s, x) => s + (Number(x.risk_score) || 0), 0) / scored.length;
+  }, [scored]);
 
   // only findings that are still open count toward the live posture
   const openVulns = useMemo(
@@ -135,17 +136,17 @@ export default function DashboardPage() {
         {/* posture + what needs attention */}
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
           <section className="bg-panel border border-edge rounded-card p-6 flex flex-col sm:flex-row gap-6">
-            <GradeBadge grade={grade} size="lg" />
+            <GradeBadge grade={scored.length ? grade : null} size="lg" />
             <div className="min-w-0">
               <div className="text-sm text-muted">Network security grade</div>
               <div className="font-display text-3xl font-semibold leading-tight mt-1">
-                {assets.rows.length ? `Grade ${grade}: ${GRADE_WORDS[grade]}` : "No scan yet"}
+                {scored.length ? `Grade ${grade}: ${GRADE_WORDS[grade]}` : "No scan results yet"}
               </div>
               <p className="text-sm text-ink/80 mt-2 leading-relaxed max-w-[60ch]">
-                {assets.rows.length ? (
+                {scored.length ? (
                   <>
-                    Average host risk is <b>{netScore.toFixed(0)} of 100</b> across {assets.rows.length}{" "}
-                    {assets.rows.length === 1 ? "device" : "devices"}, with {openVulns.length} open findings.
+                    Average host risk is <b>{netScore.toFixed(0)} of 100</b> across {scored.length}{" "}
+                    {scored.length === 1 ? "device" : "devices"}, with {openVulns.length} open findings.
                     {criticalCount > 0 && <> {criticalCount} of them are critical.</>}
                   </>
                 ) : (

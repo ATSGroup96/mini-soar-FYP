@@ -19,6 +19,14 @@ Also done here, because this is where "what we saw now" meets "what we knew":
     network after every scan
   * CVE watchlist alerts
 
+LIVE RESULTS (push_progress): while a scan is still running, each finished stage
+of a host (port scan + CVE match + ML score, then default passwords) is written
+at once, so the dashboard fills in during the scan. Such a partial upload only
+ADDS and UPDATES rows: it never closes a port, never marks a finding remediated,
+sends no alert and records no change. Before its first write it keeps a snapshot
+of what was stored, so the final push_scan still compares with the state before
+this scan (change detection, rogue and watchlist alerts work as before).
+
 SAFETY: a host whose port scan failed or timed out (scan_ok = False) proves
 nothing. For such a host nothing is closed, resolved or re-graded.
 """
@@ -96,13 +104,16 @@ def verify_stored_bundles() -> dict:
 
 
 # ------------------------------------------------------------------ main upload
-def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
+def push_scan(scan_meta: dict, host_results: list[dict], scan_id: str | None = None) -> dict:
     """
     scan_meta  : {scope, started_at, finished_at, host_count, status}
     host_results: list of per-host dicts produced by the engine.
+    scan_id    : the scan row already opened by push_progress (live results), if any.
     Returns a small summary dict.
     """
-    bundle = {"scan": scan_meta, "hosts": host_results}
+    # the live-results snapshot (_before) is working data, not part of the record
+    bundle = {"scan": scan_meta,
+              "hosts": [{k: v for k, v in h.items() if k != "_before"} for h in host_results]}
 
     # 1) always keep an encrypted+signed local copy
     offline_path = _store_offline(bundle)
@@ -115,23 +126,28 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
         return {"mode": "offline", "path": offline_path,
                 "rogue": sum(1 for h in host_results if h.get("is_rogue"))}
 
-    # 2) create the scan row
-    scan_row = client.table("scans").insert({
+    # 2) create the scan row (or complete the one live results opened)
+    row = {
         "scope": scan_meta.get("scope", ""),
         "started_at": scan_meta.get("started_at"),
         "finished_at": scan_meta.get("finished_at"),
         "host_count": scan_meta.get("host_count", len(host_results)),
         "status": "completed",
         "summary": scan_meta.get("summary", {}),
-    }).execute()
-    scan_id = scan_row.data[0]["id"]
+    }
+    if scan_id:
+        client.table("scans").update(row).eq("id", scan_id).execute()
+    else:
+        scan_row = client.table("scans").insert(row).execute()
+        scan_id = scan_row.data[0]["id"]
 
     rogue_count = 0
     changes = {"new_assets": 0, "ports_opened": 0, "ports_closed": 0,
                "versions_changed": 0, "inconclusive_hosts": 0, "watchlist_hits": 0,
                "mac_changed": 0}
     for h in host_results:
-        asset_id = _upsert_asset(client, h)
+        before = h.get("_before") or {}
+        asset_id = _upsert_asset(client, h, before.get("asset"))
         if h.get("is_rogue"):
             rogue_count += 1
         if h.get("_new_asset"):
@@ -166,6 +182,8 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
         _sync_host(client, asset_id, scan_id, h, changes)
 
     _record_network_risk(client, scan_id)
+    for h in host_results:
+        h.pop("_before", None)
 
     sig = sign_payload(_canonical(bundle))
     log_event("engine", "uplink.cloud", scan_meta.get("scope", ""),
@@ -178,31 +196,92 @@ def push_scan(scan_meta: dict, host_results: list[dict]) -> dict:
             "changes": changes, "path": offline_path}
 
 
-def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict) -> None:
-    """Write one successfully scanned host: services, TLS, CVEs, risk, history."""
+def push_progress(ctx: dict, h: dict, stage: str) -> None:
+    """Live results: write one host's results so far while the scan runs.
+    ctx is shared by the whole scan (it keeps the scan row id). Best effort:
+    a failure here never stops the scan, the final push_scan writes it all."""
+    if not h.get("scan_ok", True):
+        return
+    client = get_service_client()
+    if client is None:
+        return
+    try:
+        if "_before" not in h:
+            rows = (client.table("assets").select("id,is_authorized,mac")
+                    .eq("ip", h["ip"]).execute().data)
+            snap = {"asset": rows, "services": {}, "vulns": {}}
+            if rows:
+                snap["services"] = _known_services(client, rows[0]["id"])
+                snap["vulns"] = _known_vulns(client, rows[0]["id"])
+            h["_before"] = snap
+        if not ctx.get("scan_id"):
+            row = client.table("scans").insert({
+                "scope": ctx.get("scope", ""), "started_at": ctx.get("started_at"),
+                "status": "running", "summary": {},
+            }).execute()
+            ctx["scan_id"] = row.data[0]["id"]
+        work = dict(h)                      # the flags _upsert_asset sets stay off h
+        asset_id = _upsert_asset(client, work, h["_before"]["asset"])
+        _sync_host(client, asset_id, ctx["scan_id"], work, _empty_changes(), partial=True)
+        log_event("engine", "uplink.progress", h["ip"],
+                  {"stage": stage, "scan_id": ctx["scan_id"],
+                   "findings": len(h.get("vulnerabilities", []))})
+    except Exception as e:
+        log_event("engine", "uplink.progress.error", h["ip"],
+                  {"stage": stage, "error": str(e)[:200]})
+
+
+def mark_scan_failed(ctx: dict, error: BaseException) -> None:
+    """The scan stopped after live results opened its scan row: close the row
+    as failed (best effort; results already written stay)."""
+    if not ctx.get("scan_id"):
+        return
+    try:
+        client = get_service_client()
+        if client is not None:
+            client.table("scans").update({
+                "status": "failed", "finished_at": _now(),
+                "summary": {"error": f"{type(error).__name__}: {str(error)[:200]}"},
+            }).eq("id", ctx["scan_id"]).execute()
+    except Exception:
+        pass
+
+
+def _empty_changes() -> dict:
+    return {"new_assets": 0, "ports_opened": 0, "ports_closed": 0,
+            "versions_changed": 0, "inconclusive_hosts": 0, "watchlist_hits": 0,
+            "mac_changed": 0}
+
+
+def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict,
+               partial: bool = False) -> None:
+    """Write one successfully scanned host: services, TLS, CVEs, risk, history.
+    partial=True (live results during a scan): only add and update; close,
+    resolve, alert and record nothing - the final upload does that."""
     first_scan = bool(h.get("_new_asset"))
-    known = _known_services(client, asset_id)
+    before = h.get("_before") or {}
+    # compare with what was stored BEFORE this scan, even after live uploads
+    known = before["services"] if "services" in before else _known_services(client, asset_id)
 
-    svc_id_by_port: dict[int, str] = {}
+    svc_id_by_port = _write_services(client, asset_id, scan_id, h.get("services", []))
     for svc in h.get("services", []):
-        sid = _insert_service(client, asset_id, scan_id, svc)
-        if sid:
-            svc_id_by_port[svc.get("port")] = sid
-        if not first_scan:
+        if not first_scan and not partial:
             _detect_service_change(client, asset_id, scan_id, h["ip"], svc, known, changes)
-    changes["ports_closed"] += _close_missing_services(
-        client, asset_id, scan_id, set(svc_id_by_port.values()))
+    if not partial:
+        changes["ports_closed"] += _close_missing_services(
+            client, asset_id, scan_id, set(svc_id_by_port.values()))
 
-    if h.get("tls") is not None:
+    if h.get("tls") is not None and not partial:
         # keep only the latest certificate per port (no duplicates per scan)
         try:
             client.table("tls_certs").delete().eq("asset_id", asset_id).execute()
         except Exception:
             pass
-    for cert in h.get("tls", []):
+    for cert in ([] if partial else h.get("tls", [])):
         _insert_tls(client, asset_id, cert)
 
     existing = _known_vulns(client, asset_id)
+    stored_before = before["vulns"] if "vulns" in before else existing
     # the database allows one row per (asset, CVE, service). A Nuclei template
     # for a CVE and the version matcher can report the same CVE on the same
     # port; the second one is merged into the first row instead of being lost
@@ -210,31 +289,44 @@ def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict) -> N
     by_cve: dict[tuple, dict] = {(r.get("cve_id"), r.get("service_id")): r
                                  for r in existing.values() if r.get("cve_id")}
     seen_vulns: set[tuple[str, str | None]] = set()
+    # rows are collected first and written in a few bulk requests at the end:
+    # one request per finding (1000+ on Metasploitable) took 5-12 minutes
+    to_update: list[dict] = []
+    to_insert: list[dict] = []
     for v in h.get("vulnerabilities", []):
         sid = svc_id_by_port.get(v.get("port"))
         key = (finding_id(v), sid)
         was = existing.get(key)
         twin = by_cve.get((v.get("cve_id"), sid)) if v.get("cve_id") else None
         if was is None and twin is not None:
-            _merge_vuln(client, twin, v)
+            if "_pending" in twin:                  # first seen in this same upload
+                _merge_into_row(to_insert[twin["_pending"]], v)
+            else:
+                _merge_vuln(client, twin, v)
+                if (finding_id(twin), sid) not in existing:
+                    existing[(finding_id(twin), sid)] = twin
             seen_vulns.add((finding_id(twin), sid))
-            if (finding_id(twin), sid) not in existing:
-                existing[(finding_id(twin), sid)] = twin
             continue
-        new_id = _insert_vuln(client, asset_id, sid, v, was)
+        row = _vuln_row(asset_id, sid, v)
+        if was:
+            to_update.append(dict(row, id=was["id"]))
+        else:
+            to_insert.append(row)
         seen_vulns.add(key)
-        if v.get("cve_id") and (was or new_id):
+        if v.get("cve_id"):
             by_cve[(v["cve_id"], sid)] = was or {
-                "id": new_id, "cve_id": v["cve_id"], "service_id": sid,
-                "finding_key": finding_id(v), "status": "open", "_new": True}
-        if _newly_watched(v, was):
+                "_pending": len(to_insert) - 1, "cve_id": v["cve_id"], "service_id": sid,
+                "finding_key": finding_id(v), "status": "open"}
+        if not partial and _newly_watched(v, stored_before.get(key)):
             changes["watchlist_hits"] += 1
             log_event("engine", "watchlist.hit", h["ip"], {"cve": v.get("cve_id")})
             notify(client, "high", "Watchlisted CVE found",
                    f"{v['cve_id']} was found on {h['ip']}"
                    + (f" port {v['port']}" if v.get("port") else "") + ".",
                    "/vulnerabilities")
-    _resolve_missing_vulns(client, existing, seen_vulns)
+    _write_vulns(client, to_update, to_insert)
+    if not partial:
+        _resolve_missing_vulns(client, existing, seen_vulns)
 
     # roll up asset risk from the scan's ML scoring + keep the trend
     if h.get("risk_score") is not None:
@@ -242,6 +334,7 @@ def _sync_host(client, asset_id: str, scan_id: str, h: dict, changes: dict) -> N
             "risk_score": h.get("risk_score"),
             "risk_grade": h.get("risk_grade"),
         }).eq("id", asset_id).execute()
+    if h.get("risk_score") is not None and not partial:
         _record_risk(client, scan_id, asset_id, h.get("risk_score"), h.get("risk_grade"),
                      open_vulns=len(h.get("vulnerabilities", [])),
                      kev_count=sum(1 for v in h.get("vulnerabilities", []) if v.get("in_kev")))
@@ -253,9 +346,13 @@ def _norm_mac(mac) -> str | None:
     return m or None
 
 
-def _upsert_asset(client, h: dict) -> str:
+def _upsert_asset(client, h: dict, before: list | None = None) -> str:
+    """before: the asset row(s) as stored before this scan (snapshot taken by
+    push_progress). The flags (new device, MAC change, rogue) come from it; the
+    write goes to the row as it is now."""
     ip, mac = h["ip"], h.get("mac")
-    existing = client.table("assets").select("id,is_authorized,mac").eq("ip", ip).execute().data
+    current = client.table("assets").select("id,is_authorized,mac").eq("ip", ip).execute().data
+    existing = current if before is None else before
     now = _now()
 
     old_mac = _norm_mac(existing[0].get("mac")) if existing else None
@@ -278,9 +375,9 @@ def _upsert_asset(client, h: dict) -> str:
                         "os_guess": h.get("os_guess"), "os_accuracy": h.get("os_accuracy")})
     elif mac:
         payload["mac"] = mac                    # discovery still saw the device
-    if existing:
-        client.table("assets").update(payload).eq("id", existing[0]["id"]).execute()
-        return existing[0]["id"]
+    if current:
+        client.table("assets").update(payload).eq("id", current[0]["id"]).execute()
+        return current[0]["id"]
     payload["first_seen"] = now
     row = client.table("assets").insert(payload).execute()
     return row.data[0]["id"]
@@ -296,9 +393,32 @@ def _known_services(client, asset_id: str) -> dict:
     return {(r["port"], r.get("protocol") or "tcp"): r for r in rows}
 
 
-def _insert_service(client, asset_id: str, scan_id: str, svc: dict) -> str | None:
-    """Upsert one row per (asset, port, protocol) so re-scans never duplicate."""
-    payload = {
+def _write_services(client, asset_id: str, scan_id: str, services: list) -> dict:
+    """Upsert every open service of a host in one request; {port: service id}.
+    Falls back to one request per service if the bulk request fails."""
+    if not services:
+        return {}
+    payloads = [_service_row(asset_id, scan_id, svc) for svc in services]
+    try:
+        res = client.table("services").upsert(
+            payloads, on_conflict="asset_id,port,protocol").execute()
+        ids = {(r["port"], r.get("protocol") or "tcp"): r["id"] for r in (res.data or [])}
+        out = {p["port"]: ids[(p["port"], p["protocol"])] for p in payloads
+               if (p["port"], p["protocol"]) in ids}
+        if len(out) == len({p["port"] for p in payloads}):
+            return out
+    except Exception:
+        pass
+    out = {}
+    for svc in services:
+        sid = _insert_service(client, asset_id, scan_id, svc)
+        if sid:
+            out[svc.get("port")] = sid
+    return out
+
+
+def _service_row(asset_id: str, scan_id: str, svc: dict) -> dict:
+    return {
         "asset_id": asset_id, "scan_id": scan_id,
         "port": svc["port"], "protocol": svc.get("protocol", "tcp"),
         "state": svc.get("state", "open"),
@@ -307,6 +427,11 @@ def _insert_service(client, asset_id: str, scan_id: str, svc: dict) -> str | Non
         "banner": svc.get("banner"),
         "has_default_cred": svc.get("has_default_cred", False),
     }
+
+
+def _insert_service(client, asset_id: str, scan_id: str, svc: dict) -> str | None:
+    """Upsert one row per (asset, port, protocol) so re-scans never duplicate."""
+    payload = _service_row(asset_id, scan_id, svc)
     try:
         res = client.table("services").upsert(
             payload, on_conflict="asset_id,port,protocol").execute()
@@ -386,15 +511,16 @@ def finding_id(v: dict) -> str:
 
 def _known_vulns(client, asset_id: str) -> dict:
     """{(finding id, service_id): row} as stored before this scan."""
+    from common.db import fetch_all     # page by page: a plain select stops at 1000 rows
     try:
-        rows = (client.table("vulnerabilities")
-                .select("id,cve_id,finding_key,service_id,status,ml_reasons,ml_risk_score")
-                .eq("asset_id", asset_id).execute().data)
+        rows = fetch_all(client, "vulnerabilities",
+                         columns="id,cve_id,finding_key,service_id,status,ml_reasons,ml_risk_score",
+                         eq={"asset_id": asset_id})
     except Exception:
         try:      # database before migration 006 (no finding_key column)
-            rows = (client.table("vulnerabilities")
-                    .select("id,cve_id,service_id,status,ml_reasons")
-                    .eq("asset_id", asset_id).execute().data)
+            rows = fetch_all(client, "vulnerabilities",
+                             columns="id,cve_id,service_id,status,ml_reasons",
+                             eq={"asset_id": asset_id})
         except Exception:
             return {}
     return {(finding_id(r), r.get("service_id")): r for r in rows}
@@ -410,14 +536,12 @@ def _newly_watched(v: dict, was: dict | None) -> bool:
     return WATCHLIST_REASON not in (was.get("ml_reasons") or [])
 
 
-def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | None) -> None:
-    """Update the stored finding, or insert it when it is new.
-    (Looked up by hand rather than by the unique index: Postgres never treats
-    two NULL service ids as a conflict, which would duplicate such rows.)"""
+def _vuln_row(asset_id: str, service_id, v: dict) -> dict:
+    """The stored form of one finding."""
     reasons = list(v.get("ml_reasons") or [])
     if v.get("on_watchlist") and WATCHLIST_REASON not in reasons:
         reasons.insert(0, WATCHLIST_REASON)   # the stored row remembers it was alerted
-    row = {
+    return {
         "asset_id": asset_id, "service_id": service_id,
         "cve_id": v.get("cve_id"), "cvss_score": v.get("cvss_score"),
         "cvss_vector": v.get("cvss_vector"), "severity": v.get("severity"),
@@ -436,10 +560,43 @@ def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | No
         # (accepted / false_positive) survive; new rows default to 'open'
     }
 
+
+BULK = 500      # rows per request
+
+
+def _chunks(rows: list, n: int = BULK):
+    for i in range(0, len(rows), n):
+        yield rows[i:i + n]
+
+
+def _write_vulns(client, updates: list[dict], inserts: list[dict]) -> None:
+    """Write findings in bulk: existing rows (they carry their id) by upsert on
+    id, new rows by one insert per chunk. If a bulk request fails (an older
+    database, one duplicate row), that chunk is written row by row instead, so
+    nothing is lost because of one bad row."""
+    for chunk in _chunks(updates):
+        try:
+            client.table("vulnerabilities").upsert(chunk, on_conflict="id").execute()
+        except Exception:
+            for row in chunk:
+                _write_one_vuln(client, row)
+    for chunk in _chunks(inserts):
+        try:
+            client.table("vulnerabilities").insert(chunk).execute()
+        except Exception:
+            for row in chunk:
+                _write_one_vuln(client, row)
+
+
+def _write_one_vuln(client, row: dict):
+    """Update (row has an id) or insert one finding; returns its id or None."""
+    row = dict(row)
+    vid = row.pop("id", None)
+
     def write(payload: dict):
-        if existing:
-            client.table("vulnerabilities").update(payload).eq("id", existing["id"]).execute()
-            return existing["id"]
+        if vid:
+            client.table("vulnerabilities").update(payload).eq("id", vid).execute()
+            return vid
         res = client.table("vulnerabilities").insert(payload).execute()
         return res.data[0]["id"] if res.data else None
 
@@ -455,7 +612,28 @@ def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | No
         try:
             return write(row)
         except Exception:
-            return None  # a transient error should not abort the whole scan
+            return None  # a transient error or a duplicate should not abort the scan
+
+
+def _insert_vuln(client, asset_id: str, service_id, v: dict, existing: dict | None):
+    """Update the stored finding, or insert it when it is new (one row)."""
+    row = _vuln_row(asset_id, service_id, v)
+    if existing:
+        row["id"] = existing["id"]
+    return _write_one_vuln(client, row)
+
+
+def _merge_into_row(row: dict, v: dict) -> None:
+    """Like _merge_vuln, for a row that is not written yet (same upload)."""
+    if (v.get("source") or "cve") != "cve":
+        row["confidence"] = "version-confirmed"
+        if v.get("evidence"):
+            row["evidence"] = str(v["evidence"])[:1000]
+    if v.get("ml_risk_score") is not None and \
+            float(v["ml_risk_score"]) > float(row.get("ml_risk_score") or 0):
+        row["ml_risk_score"] = v["ml_risk_score"]
+    if v.get("in_kev"):
+        row["in_kev"] = True
 
 
 def _merge_vuln(client, row: dict, v: dict) -> None:
@@ -482,18 +660,19 @@ def _merge_vuln(client, row: dict, v: dict) -> None:
 
 
 def _resolve_missing_vulns(client, existing: dict, seen: set) -> None:
-    """An open vuln that no longer shows up has been fixed -> mark remediated."""
-    try:
-        for key, r in existing.items():
-            if r.get("status") == "open" and key not in seen:
-                client.table("vulnerabilities").update(
-                    {"status": "remediated"}).eq("id", r["id"]).execute()
-            elif r.get("status") == "remediated" and key in seen:
-                # it came back (fix rolled back / regression) -> reopen
-                client.table("vulnerabilities").update(
-                    {"status": "open"}).eq("id", r["id"]).execute()
-    except Exception:
-        pass
+    """An open vuln that no longer shows up has been fixed -> mark remediated;
+    a remediated one that is back (fix rolled back / regression) -> reopen.
+    Done with one request per 200 ids, not one per row."""
+    fixed = [r["id"] for key, r in existing.items()
+             if r.get("status") == "open" and key not in seen and r.get("id")]
+    back = [r["id"] for key, r in existing.items()
+            if r.get("status") == "remediated" and key in seen and r.get("id")]
+    for ids, status in ((fixed, "remediated"), (back, "open")):
+        for chunk in _chunks(ids, 200):
+            try:
+                client.table("vulnerabilities").update({"status": status}).in_("id", chunk).execute()
+            except Exception:
+                pass
 
 
 # -------------------------------------------------------------------------- TLS
