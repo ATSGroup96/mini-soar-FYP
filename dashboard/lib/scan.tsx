@@ -1,7 +1,7 @@
 "use client";
 // The scan status for every page: GET /scan/status every 3 s while a scan runs
 // (every 15 s otherwise, so a scan started from the command line shows up too),
-// and the "Run scan" action.
+// and the actions "Run scan" (whole lab network) and "Scan this device" (one address).
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
@@ -25,7 +25,7 @@ export type ScanStatus = {
 type Ctx = {
   status: ScanStatus | null;
   running: boolean;
-  start: () => Promise<void>;
+  start: (targets?: string[]) => Promise<void>;   // no targets = every allowed address
   message: string;            // why "Run scan" did not start
   now: number;                // ticks every second while a scan runs
 };
@@ -63,10 +63,10 @@ export function ScanProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(t);
   }, [running]);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (targets?: string[]) => {
     setMessage("");
     try {
-      const s: ScanStatus = await api.runScan();
+      const s: ScanStatus = await api.runScan(targets);
       setStatus((cur) => ({ ...s, progress: s.progress ?? cur?.progress ?? null }));
     } catch (e: any) {
       const m = String(e?.message || e);

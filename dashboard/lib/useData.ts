@@ -29,7 +29,8 @@ export function useTable<T = any>(table: string, opts: Opts = {}) {
     for (let from = 0; from < limit; from += PAGE) {
       const to = Math.min(from + PAGE, limit) - 1;
       let q = sb.from(table).select("*");
-      if (orderBy) q = q.order(orderBy, { ascending });
+      // empty values last: a machine without a score must not come before the riskiest one
+      if (orderBy) q = q.order(orderBy, { ascending, nullsFirst: false });
       // a second, unique sort key keeps the pages from overlapping on ties
       q = q.order("id", { ascending: true }).range(from, to);
       const { data, error } = await q;

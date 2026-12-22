@@ -37,7 +37,7 @@ function Header({ help, toggleHelp }: { help: boolean; toggleHelp: () => void })
           <button type="button" className="lbtn" onClick={() => getSupabase()?.auth.signOut()}>Sign out</button>
         )}
       </div>
-      <button type="button" className="btn" onClick={start} disabled={running}>
+      <button type="button" className="btn" onClick={() => start()} disabled={running}>
         {running ? "Scanning" : "Run scan"}
       </button>
     </header>

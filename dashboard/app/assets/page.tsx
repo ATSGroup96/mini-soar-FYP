@@ -1,11 +1,13 @@
 "use client";
 // Assets: a map of every allowed address (which answered, which are never
-// scanned) and the devices found, with "Mark as known" for an admin.
+// scanned) and the devices found, with "Scan this device" for an analyst or an
+// admin and "Mark as known" for an admin.
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useTable } from "@/lib/useData";
 import { api } from "@/lib/api";
 import { useRole } from "@/lib/me";
+import { useScan } from "@/lib/scan";
 import { type Asset, type Service, type Vuln, badgeColor, fmtDate, gradeOf, ipOnly, isOpen, num, rayColor } from "@/lib/risk";
 
 const MAX_CELLS = 1024;
@@ -36,6 +38,8 @@ export default function AssetsPage() {
   const services = useTable<Service>("services", { limit: 20000 });
   const vulns = useTable<Vuln>("vulnerabilities", { limit: 50000 });
   const role = useRole();
+  const { status, running, start } = useScan();
+  const canScan = role === "analyst" || role === "admin";
   const [scope, setScope] = useState<{ allowed: string[]; deny: string[] } | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
@@ -51,6 +55,8 @@ export default function AssetsPage() {
   const deny = new Set((scope?.deny || []).map(ipOnly));
   const openPorts = (a: Asset) => services.rows.filter((s) => s.asset_id === a.id && (s.state || "open") === "open").length;
   const findings = (a: Asset) => vulns.rows.filter((v) => v.asset_id === a.id && isOpen(v)).length;
+  const scanningNow = (a: Asset) => running && status?.progress?.state === "running"
+    && (status.progress.machine === ipOnly(a.ip) || status.progress.scope === ipOnly(a.ip));
   const n = assets.rows.length;
   const last = assets.rows.map((a) => a.last_seen || "").sort().pop();
   const tip = over ? (byIp[over] ? `${over}: answered, ${openPorts(byIp[over])} open ports`
@@ -124,10 +130,19 @@ export default function AssetsPage() {
                     {a.hostname || "no name"}<br />
                     {a.mac ? `MAC ${a.mac}` : "MAC not known"}<br />
                     <Link href={`/dashboard?ip=${encodeURIComponent(ipOnly(a.ip))}`} style={{ display: "inline-block", padding: "8px 0", fontWeight: 600 }}>Show its ports</Link>
+                    {canScan && !deny.has(ipOnly(a.ip)) && (
+                      <><br />
+                        <button type="button" className="btn2" disabled={running} onClick={() => start([ipOnly(a.ip)])}
+                          aria-label={`Scan only ${ipOnly(a.ip)}`}>
+                          {scanningNow(a) ? "Scanning" : "Scan this device"}
+                        </button>
+                      </>
+                    )}
                   </th>
-                  <td>{a.os_guess || "unknown"}</td>
-                  <td className="r num">{openPorts(a)}</td>
-                  <td className="r num">{findings(a)}</td>
+                  <td>{!services.loading && openPorts(a) === 0
+                    ? "unknown, no open port to identify it" : a.os_guess || "unknown"}</td>
+                  <td className="r num">{services.loading ? "Loading" : openPorts(a)}</td>
+                  <td className="r num">{vulns.loading ? "Loading" : vulns.error ? "not loaded" : findings(a)}</td>
                   <td>{a.risk_score != null
                     ? <span className="risk num" style={{ background: badgeColor(a.risk_score) }}>{a.risk_grade || gradeOf(num(a.risk_score))}, {num(a.risk_score).toFixed(1)}</span>
                     : "not scored"}</td>

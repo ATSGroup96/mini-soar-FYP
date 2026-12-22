@@ -187,11 +187,18 @@ export default function Overview() {
     headline = "No scan has been run yet";
     sub = "Press Run scan. Each socket will show one open port of the machine we find.";
   } else if (asset) {
-    headline = asset.risk_score == null ? "This machine is not scored" : `This machine is ${GRADE_HEADLINE[grade] || "scored"}`;
+    const noPorts = !loading && ports.length === 0;
+    headline = noPorts ? "No open ports on this machine"
+      : asset.risk_score == null ? "This machine is not scored" : `This machine is ${GRADE_HEADLINE[grade] || "scored"}`;
     const worst = ports[riskiest];
-    sub = `${ipOnly(asset.ip)}${asset.os_guess ? ` runs ${asset.os_guess}` : ""}. ` +
+    // the newest scan may have covered another machine only: then show when this one was last seen
+    const inLastScan = Boolean(lastDone?.started_at && asset.last_seen
+      && Date.parse(asset.last_seen) >= Date.parse(lastDone.started_at));
+    sub = (noPorts
+      ? `${ipOnly(asset.ip)} answered the scanner, but none of the ports we check is open. So there is nothing to score. `
+      : `${ipOnly(asset.ip)}${asset.os_guess ? ` runs ${asset.os_guess}` : ""}. `) +
       (worst && worst.risk ? `The ${worst.name} service on port ${worst.port} is the biggest risk. Choose any port to see why. ` : "") +
-      (lastDone ? `Last scan: ${fmtDate(lastDone.finished_at)}${lastDone.summary?.duration_sec ? `, took ${fmtDuration(lastDone.summary.duration_sec)}` : ""}.` : "");
+      (!inLastScan ? `Last seen: ${fmtDate(asset.last_seen)}.` : lastDone ? `Last scan: ${fmtDate(lastDone.finished_at)}${lastDone.summary?.duration_sec ? `, took ${fmtDuration(lastDone.summary.duration_sec)}` : ""}.` : "");
   } else {
     headline = "Loading the results";
     sub = "";

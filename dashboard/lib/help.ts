@@ -10,6 +10,7 @@ export const HELP: Record<string, [string, string][]> = {
   ],
   "/assets": [
     ["Address map:", "each small box is one address on the lab network. The scanner asks every allowed address to answer."],
+    ["Scan this device:", "scans only this machine. Run scan at the top scans every machine on the lab network. One scan runs at a time."],
     ["Unknown device:", "nobody has approved this device yet. It adds 6 points to every risk score on it."],
     ["Mark as known:", "an admin approves the device. If its hardware address (MAC) changes later, it becomes unknown again."],
     ["Grade:", "A below 20, B below 40, C below 60, D below 80, F from 80. The highest risk on a machine sets its grade."],
