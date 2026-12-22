@@ -11,8 +11,8 @@ detection.
 ```
 Windows PC (192.168.56.1)                        VirtualBox host-only lab
  ├─ api        :8000  (Python)  ─┐                 192.168.56.0/24
- ├─ soar worker       (Python)   ├── Nmap + Npcap ─┤  Metasploitable 2 (.101)
- ├─ nuclei / nxc (tools\\)      │   (raw packets) ├─ Ubuntu / Windows VM ...
+ ├─ nuclei / nxc (tools\)        ├── Nmap + Npcap ─┤  Metasploitable 2 (.101)
+ │                               │   (raw packets) ├─ Ubuntu / Windows VM ...
  ├─ dashboard  :3000  (Node.js) ─┘                 └─ any new device -> rogue
  └─ Browser: http://localhost:3000
 ```
@@ -50,8 +50,6 @@ Windows PC (192.168.56.1)                        VirtualBox host-only lab
    NEXT_PUBLIC_API_URL=auto
    ```
    The PC's own lab address is found automatically and never scanned.
-3. If you have one: put the engine SSH key in `secrets\lab_id_rsa`
-   (copied from Kali). Then targets enrolled from Kali keep working.
 
 ## Start
 
@@ -74,9 +72,9 @@ cd "F:\Softwares for Mini SOAR\mini-soar"
 .\run.bat                          start
 .\run.bat scan                     start + scan the whole authorized scope
 .\run.bat scan 192.168.56.101      scan one host (comma for several)
-.\run.bat enroll 192.168.56.101 msfadmin
-.\run.bat check 192.168.56.101
-.\run.bat logs soar                live log (api, soar, dashboard)
+.\run.bat logs api                 live log (api or dashboard)
+.\run.bat clear-results            delete previous scan results (asks first)
+.\run.bat test                     run the automated tests
 .\run.bat stop
 ```
 

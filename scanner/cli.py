@@ -65,7 +65,6 @@ def _cmd_show_scope(_args) -> int:
     console.print(f"  NUCLEI              : {nuclei_scan.binary() or 'not installed (checks skipped)'}")
     console.print(f"  NETEXEC             : {netexec_check.binary() or 'not installed (checks skipped)'}")
     console.print(f"  DENY_HOSTS          : {sc['deny_hosts']}")
-    console.print(f"  FORCE_DRY_RUN       : {s.force_dry_run}")
     try:
         assert_authorized_to_run()
         console.print("[green]Authorization gate: PASS[/green]")

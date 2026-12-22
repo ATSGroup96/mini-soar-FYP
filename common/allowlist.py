@@ -2,7 +2,7 @@
 Allowlist guard — the single chokepoint for "is this target in scope?".
 
 Every module that touches the network (discovery, port scan, service detect,
-default-cred check, TLS check, SSH remediation) MUST route its targets through
+default-cred check, TLS check, Nuclei, NetExec) MUST route its targets through
 `filter_targets()` or `assert_in_scope()`. Targets outside ALLOWED_RANGES, or
 inside DENY_HOSTS, are dropped before any packet is sent. Fails closed.
 """

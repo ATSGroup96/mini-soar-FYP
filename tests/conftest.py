@@ -45,10 +45,6 @@ TEST_ENV = {
     "INTEL_DB_PATH": "./data/intel.sqlite",
     "NVD_API_KEY": "",
     "NVD_SYNC_DAYS": "30",
-    "SSH_PRIVATE_KEY_PATH": "",
-    "SSH_USERNAME": "soar",
-    "FORCE_DRY_RUN": "false",
-    "TOTP_ISSUER": "Mini-SOAR-Test",
     "SYSLOG_HOST": "127.0.0.1",
     "SYSLOG_PORT": "514",
     "SYSLOG_PROTO": "udp",
@@ -61,9 +57,6 @@ TEST_ENV = {
     "SCAN_NETEXEC": "false",
     "NUCLEI_PATH": "",
     "NETEXEC_PATH": "",
-    "VAPID_PRIVATE_KEY": "",
-    "VAPID_SUBJECT": "",
-    "NEXT_PUBLIC_VAPID_PUBLIC_KEY": "",
 }
 os.environ.update(TEST_ENV)
 
@@ -81,11 +74,6 @@ def _clear_caches() -> None:
     try:
         from ml import risk_score
         risk_score._load.cache_clear()
-    except Exception:
-        pass
-    try:
-        from soar import prioritization_store
-        prioritization_store.clear_cache()
     except Exception:
         pass
 
@@ -125,11 +113,6 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(nuclei_scan, "binary", lambda: None)
     monkeypatch.setattr(netexec_check, "binary", lambda: None)
 
-    # --- 4b. FYP-1 build switches tickets / Fix Impact check off in the scan;
-    # the tests switch them on so that code stays tested
-    from scanner import engine as _engine
-    monkeypatch.setattr(_engine, "LATER_MILESTONES", True)
-
     # --- 5. dashboard logins: the token "t-<user id>" belongs to that user ------
     from common import auth
 
@@ -162,23 +145,9 @@ def bearer(profile_or_id) -> dict:
     return {"Authorization": f"Bearer t-{uid}"}
 
 
-def make_user(supa, role: str = "admin", email: str | None = None, totp: bool = True) -> dict:
-    """A profile row (+ TOTP when totp=True). prof["h"] = its login header,
-    prof["code"]() = a valid TOTP code (each call forgets the last used code,
-    so a test may approve and roll back within the same 30 seconds)."""
-    from soar import totp_2fa
-    import pyotp
-    secret = totp_2fa.new_secret()
-    extra = dict(totp_secret=totp_2fa.seal_secret(secret), totp_enrolled=True) if totp else {}
-    prof = supa.add("profiles", email=email or f"{role}@lab.local", role=role, **extra)
-
-    def code():
-        for row in supa.rows("profiles"):
-            if row["id"] == prof["id"]:
-                row["totp_last_step"] = None
-        return pyotp.TOTP(secret).now()
-    prof["code"] = code
-    prof["secret"] = secret
+def make_user(supa, role: str = "admin", email: str | None = None) -> dict:
+    """A profile row with that role. prof["h"] = its login header."""
+    prof = supa.add("profiles", email=email or f"{role}@lab.local", role=role)
     prof["h"] = bearer(prof)
     return prof
 

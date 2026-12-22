@@ -81,7 +81,7 @@ def log_event(actor: str, action: str, target: str = "",
         "target": target,
         "detail": json.loads(json.dumps(detail or {}, default=str)),
     }
-    # scanner, worker and API run in separate processes/containers but share
+    # the scanner and the API run in separate processes/containers but share
     # this file: hold an exclusive lock while reading the last hash and
     # appending, so two writers can never fork the chain
     with file_lock(_AUDIT_DIR / ".lock"):

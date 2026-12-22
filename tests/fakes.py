@@ -4,7 +4,7 @@ In-memory stand-in for the Supabase client, used by the test suite.
 It implements only the query-builder calls the engine really uses
 (table().select/insert/update/upsert/delete + eq/neq/lt/gt/in_/order/limit +
 execute()), with the column defaults and unique keys of supabase/schema.sql,
-so whole flows (scan upload -> tickets -> approval -> worker) can run without
+so whole flows (scan -> upload -> dashboard API) can run without
 any network or cloud project.
 """
 from __future__ import annotations
@@ -24,12 +24,8 @@ DEFAULTS = {
                "risk_score": None},
     "services": {"protocol": "tcp", "has_default_cred": False},
     "vulnerabilities": {"status": "open", "in_kev": False, "ml_reasons": []},
-    "tickets": {"status": "open", "escalated": False, "severity": "medium",
-                "vuln_id": None},
-    "remediations": {"status": "planned", "totp_verified": False,
-                     "verified_fixed": None},
     "notifications": {"level": "info", "read": False},
-    "profiles": {"role": "viewer", "totp_enrolled": False, "totp_secret": None},
+    "profiles": {"role": "viewer"},
 }
 
 

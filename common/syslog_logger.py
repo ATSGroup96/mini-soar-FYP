@@ -26,4 +26,4 @@ def send(message: str, severity: int = INFO, app: str = "mini-soar") -> None:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
                 sk.sendto(packet, (s.syslog_host, s.syslog_port))
     except OSError:
-        pass  # SIEM may be down; do not break the scan/remediation flow
+        pass  # SIEM may be down; do not break the scan

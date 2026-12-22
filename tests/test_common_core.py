@@ -77,7 +77,7 @@ def test_signing_needs_a_key(set_env):
 # ---- audit hash chain --------------------------------------------------------
 def test_chain_links_and_verifies():
     a = audit.log_event("engine", "scan.start", "192.168.56.0/24")
-    b = audit.log_event("admin", "remediation.execute", "192.168.56.101", {"port": 23})
+    b = audit.log_event("admin", "asset.authorize", "192.168.56.101", {"note": "lab target"})
     assert a["prev_hash"] == "0" * 64
     assert b["prev_hash"] == a["curr_hash"]
     ok, n, msg = audit.verify_chain()

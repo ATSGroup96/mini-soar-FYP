@@ -2,7 +2,7 @@
 
 Trained: 2026-12-08 15:08 UTC by `python -m ml.train_kev` (16.6 min). Label: added to CISA KEV (12-month window; the test window is 2026-03-01 to 2026-11-01). Data: `docs/ml/dataset_card.md`.
 
-Round 1 (test 2025, where the model was behind EPSS alone) is kept in `docs/ml/results_round1.md`. Round 2 was designed with train + validation only; the 2026 test year was not looked at before this run.
+Round 1 (test 2025) left the model behind EPSS alone. Round 2 was designed with train + validation only; the 2026 test year was not looked at before this run.
 
 | Split | Snapshots | Rows | Positives |
 |---|---|---|---|

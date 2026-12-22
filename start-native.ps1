@@ -12,13 +12,10 @@
   .\run.bat                        start everything + health check
   .\run.bat scan [ip[,ip]]         start + scan (whole authorized scope if no ip)
   .\run.bat update                 after new code: install packages, rebuild dashboard, sync CVEs, scan
-  .\run.bat enroll <ip> [admin]    prepare a lab host for auto-fix (asks its admin password once)
-  .\run.bat check  <ip>            test if a host is ready for auto-fix (changes nothing)
-  .\run.bat logs [service]         live log: api (default), soar, dashboard
+  .\run.bat logs [service]         live log: api (default), dashboard
   .\run.bat stop                   stop everything
   .\run.bat test                   run the automated test suite (tests\)
   .\run.bat train                  rebuild the ML dataset + retrain the exploit model (~20 min)
-  .\run.bat totp-reset <email>     remove a user's 2FA so they can enrol again
   .\run.bat clear-results [all]    delete previous scan results (asks first; "all" = devices too)
 
   start.ps1 / run.bat call this script automatically when .env says NETWORK_MODE=native.
@@ -38,9 +35,9 @@ $LogDir   = Join-Path $Root "logs"
 $PidDir   = Join-Path $Root "data\pids"
 $Dash     = Join-Path $Root "dashboard"
 $DashOut  = Join-Path $Dash ".next\standalone"
-$Services = @("api", "soar", "dashboard")
+$Services = @("api", "dashboard")
 # removed services: "stop" still ends a copy left running by an older version
-$LegacyServices = @("honeypot")
+$LegacyServices = @("honeypot", "soar")
 
 function Ok($m)   { Write-Host "  [OK] $m" -ForegroundColor Green }
 function Bad($m)  { Write-Host "  [X]  $m" -ForegroundColor Red }
@@ -198,9 +195,6 @@ if (($Command -eq "update") -or -not (Test-Path $Py) -or -not (Test-Path $DepsMa
   if ($LASTEXITCODE -ne 0) { Bad "PyTorch install failed (internet?)"; exit 1 }
   & $Py -m pip install -r requirements.txt
   if ($LASTEXITCODE -ne 0) { Bad "Python packages install failed"; exit 1 }
-  # optional package (web push): a failure here must not stop the launcher
-  & $Py -m pip install -r requirements-push.txt --quiet
-  if ($LASTEXITCODE -ne 0) { Warn "pywebpush not installed: push notifications stay off (everything else works)" }
   Set-Content -Path $DepsMark -Value (Get-Date -Format s)
   Ok "Python packages installed"
 }
@@ -288,21 +282,6 @@ if (-not $nxcExe -and $Command -eq "update") {
 if ($nxcExe) { $env:NETEXEC_PATH = $nxcExe; Ok "NetExec: $nxcExe" }
 else { Warn "NetExec not installed: SMB / RDP / WinRM checks are skipped (.\run.bat update downloads it)" }
 
-# --- enroll / check a target -------------------------------------------------
-if ($Command -eq "enroll" -or $Command -eq "check") {
-  if (-not $Arg1) { Write-Host "usage: .\run.bat $Command <target-ip> [admin-user]"; exit 1 }
-  if ($Command -eq "enroll" -and -not (Test-Path "secrets\lab_id_rsa")) {
-    Write-Host "-- no engine SSH key yet: creating secrets\lab_id_rsa (RSA, works with old servers too)"
-    New-Item -ItemType Directory -Force -Path "secrets" | Out-Null
-    & $Py -c "import paramiko; k=paramiko.RSAKey.generate(2048); k.write_private_key_file('secrets/lab_id_rsa'); open('secrets/lab_id_rsa.pub','w').write(k.get_name()+' '+k.get_base64()+' mini-soar-engine\n')"
-    if (Test-Path "secrets\lab_id_rsa") { Ok "key created" } else { Bad "could not create the key"; exit 1 }
-  }
-  if ($Command -eq "check") { & $Py -m soar.enroll $Arg1 --check-only }
-  elseif ($Arg2)            { & $Py -m soar.enroll $Arg1 --admin-user $Arg2 }
-  else                      { & $Py -m soar.enroll $Arg1 }
-  exit $LASTEXITCODE
-}
-
 # --- one-off tools (no services needed) ---------------------------------------
 if ($Command -eq "test") {
   & $Py -c "import pytest" 2>$null
@@ -320,11 +299,6 @@ if ($Command -eq "clear-results") {
   exit $LASTEXITCODE
 }
 if ($Command -eq "train") { & $Py -m ml.real_dataset; if ($LASTEXITCODE -eq 0) { & $Py -m ml.train_kev }; exit $LASTEXITCODE }
-if ($Command -eq "totp-reset") {
-  if (-not $Arg1) { Write-Host "usage: .\run.bat totp-reset <email>"; exit 1 }
-  & $Py -m soar.totp_2fa reset $Arg1
-  exit $LASTEXITCODE
-}
 
 # --- dashboard build (Next.js standalone) ------------------------------------
 if ($DevMode) {
@@ -341,7 +315,7 @@ elseif (($Command -eq "update") -or -not (Test-Path (Join-Path $DashOut "server.
   Write-Host "-- building the dashboard (first time 5-10 minutes)"
   $envs = Read-DotEnv
   # NEXT_PUBLIC_* values are baked into the browser bundle at build time
-  foreach ($k in @("NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "NEXT_PUBLIC_API_URL", "NEXT_PUBLIC_VAPID_PUBLIC_KEY")) {
+  foreach ($k in @("NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "NEXT_PUBLIC_API_URL")) {
     if ($envs.ContainsKey($k) -and $envs[$k]) { Set-Item -Path "env:$k" -Value $envs[$k] }
   }
   $env:NEXT_TELEMETRY_DISABLED = "1"
@@ -373,8 +347,6 @@ function Start-PySvc($name, [string[]]$modArgs) {
 }
 
 Start-PySvc "api"      @("uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000")
-# FYP-1 build: the soar worker (tickets, SLA, remediation = milestone 6) is not started.
-# Start-PySvc "soar"     @("soar.worker")
 
 if (Get-SvcPid "dashboard") { Ok "dashboard already running" }
 elseif ($DevMode) {
@@ -384,7 +356,7 @@ elseif ($DevMode) {
   $NextBin = Join-Path $Dash "node_modules\next\dist\bin\next"
   if (-not (Test-Path $NextBin)) { Bad "Next.js not installed in dashboard\node_modules: run .\run.bat update"; exit 1 }
   $envs = Read-DotEnv
-  foreach ($k in @("NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "NEXT_PUBLIC_API_URL", "NEXT_PUBLIC_VAPID_PUBLIC_KEY")) {
+  foreach ($k in @("NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "NEXT_PUBLIC_API_URL")) {
     if ($envs.ContainsKey($k) -and $envs[$k]) { Set-Item -Path "env:$k" -Value $envs[$k] }
   }
   $env:NEXT_TELEMETRY_DISABLED = "1"; $env:NODE_ENV = "development"

@@ -3,7 +3,6 @@ Run one engine service with its output in logs/<name>.log (used by start.ps1
 in NETWORK_MODE=native on Windows, where there is no Docker to collect logs).
 
     python -m common.svc api      uvicorn api.main:app --host 0.0.0.0 --port 8000
-    python -m common.svc soar     soar.worker
 
 stdout and stderr both go to the same file (appended, line-buffered), so
 `start.ps1 logs api` shows prints, uvicorn access logs and tracebacks together.

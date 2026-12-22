@@ -20,17 +20,23 @@ def _scanned_ports() -> set[int]:
     return {int(p) for p in DEFAULT_PORTS.split(",")}
 
 
+# well-known backdoors of the Metasploitable lab, exposed databases / remote
+# admin services, and Windows directory ports: the scan must always look at them
+LAB_BACKDOOR_PORTS = {1524, 6200, 6667, 3632, 1099, 8787}
+DATABASE_AND_ADMIN_PORTS = {3306, 5432, 1433, 27017, 6379, 5900, 2049, 111, 6000,
+                            3389, 445, 139, 135, 5985, 5986}
+DIRECTORY_PORTS = {389, 636, 88, 3268, 3269}
+
+
 def test_every_port_a_later_check_needs_is_scanned():
     """A check on a port that the port scan never looks at can never fire
     (WinRM 5985/5986, LDAP/Kerberos, the vsftpd backdoor 6200, Redis, Mongo...)."""
     from scanner import netexec_check, nuclei_scan, tls_check
-    from soar import playbooks, prioritization
     needed = (set(netexec_check.SMB_PORTS) | set(netexec_check.RDP_PORTS)
               | {netexec_check.WINRM_HTTP, netexec_check.WINRM_HTTPS}
               | set(nuclei_scan.TLS_PORTS) | set(tls_check.COMMON_TLS_PORTS)
               | set(tls_check.SMTP_STARTTLS_PORTS) | set(tls_check.POSTGRES_PORTS)
-              | set(playbooks.BACKDOOR_PORTS) | set(playbooks.EXPOSED_ADMIN_PORTS)
-              | set(prioritization.DIRECTORY_PORTS))
+              | LAB_BACKDOOR_PORTS | DATABASE_AND_ADMIN_PORTS | DIRECTORY_PORTS)
     missing = needed - _scanned_ports()
     assert not missing, f"not in DEFAULT_PORTS: {sorted(missing)}"
 
@@ -198,49 +204,6 @@ def test_distccd_gets_its_cve_although_nvd_files_it_under_samba():
     assert "CVE-2004-2687" not in samba            # and Samba 3/4 does not get it
 
 
-# ---- same CVE on two ports = one ticket ---------------------------------------
-def _samba_host():
-    from tests.conftest import make_host
-    h = make_host()
-    h["services"] += [
-        {"port": 139, "protocol": "tcp", "state": "open", "service_name": "netbios-ssn",
-         "product": "Samba smbd", "version": "3.0.20", "cpe": "cpe:/a:samba:samba:3.0.20", "banner": ""},
-        {"port": 445, "protocol": "tcp", "state": "open", "service_name": "netbios-ssn",
-         "product": "Samba smbd", "version": "3.0.20", "cpe": "cpe:/a:samba:samba:3.0.20", "banner": ""},
-    ]
-    for port in (139, 445):
-        h["vulnerabilities"].append(
-            {"cve_id": "CVE-2007-2447", "cvss_score": 9.8, "cvss_vector": "", "severity": "critical",
-             "epss_score": 0.9, "epss_percentile": 0.99, "in_kev": True, "kev_due_date": None,
-             "description": "usermap_script", "port": port, "product": "Samba smbd",
-             "version": "3.0.20", "confidence": "version-confirmed"})
-    return h
-
-
-def test_same_cve_on_139_and_445_is_one_ticket_and_closes_only_when_both_gone(supa):
-    from ml.risk_score import score_host
-    from scanner import uplink
-    from soar import ticketing
-    h = score_host(_samba_host())
-    uplink.push_scan({"scope": "lab", "summary": {}}, [h])
-    ticketing.open_tickets_for_scan([h])
-    t = [t for t in supa.rows("tickets") if "CVE-2007-2447" in t["title"]]
-    assert len(t) == 1
-    assert t[0]["title"] == "CVE-2007-2447 on netbios-ssn:139, netbios-ssn:445 [KEV] (192.168.56.101)"
-    # a second scan does not add another
-    ticketing.open_tickets_for_scan([h])
-    assert len([t for t in supa.rows("tickets") if "CVE-2007-2447" in t["title"]]) == 1
-
-    # 139 closed, 445 still open -> ticket stays open
-    vulns = [v for v in supa.rows("vulnerabilities") if v.get("cve_id") == "CVE-2007-2447"]
-    first = next(v for v in vulns if v["id"] == t[0]["vuln_id"])
-    supa.table("vulnerabilities").update({"status": "remediated"}).eq("id", first["id"]).execute()
-    assert ticketing.resolve_fixed() == 0
-    for v in vulns:
-        supa.table("vulnerabilities").update({"status": "remediated"}).eq("id", v["id"]).execute()
-    assert ticketing.resolve_fixed() == 1
-
-
 # ---- M4 ML explanations --------------------------------------------------------
 def test_reason_wording_follows_the_feature_value():
     """An unconfirmed match used to say "Vulnerable version confirmed (-x)"."""
@@ -266,65 +229,6 @@ def test_reason_wording_follows_the_feature_value():
     assert "Already used in real attacks (CISA KEV) (+" in r2
 
 
-# ---- M5 prioritization ---------------------------------------------------------
-def test_anonymous_ftp_gets_no_lock_account_candidate():
-    """Anonymous FTP is a server setting; there is no account to lock."""
-    from soar import prioritization as P
-    h = {"ip": META_IP, "os_guess": "Linux",
-         "services": [{"port": 21, "service_name": "ftp", "has_default_cred": True},
-                      {"port": 22, "service_name": "ssh", "has_default_cred": True}],
-         "vulnerabilities": [],
-         "default_creds": [{"port": 21, "username": "anonymous"},
-                           {"port": 22, "username": "msfadmin"}]}
-    labels = [c["label"] for c in P.candidate_fixes([h])]
-    assert "Lock default account on :21" not in labels
-    assert "Lock default account on :22" in labels
-    assert "Block port 21 (ftp)" in labels
-
-
-def test_prioritization_overview_is_cached_until_the_data_changes(supa, monkeypatch):
-    from ml.risk_score import score_host
-    from scanner import uplink
-    from soar import prioritization as P
-    from soar import prioritization_store as S
-    from tests.conftest import make_host
-    uplink.push_scan({"scope": "lab", "summary": {}}, [score_host(make_host())])
-    calls = {"n": 0}
-    real = P.rank_fixes
-
-    def counting(*a, **k):
-        calls["n"] += 1
-        return real(*a, **k)
-    monkeypatch.setattr(P, "rank_fixes", counting)
-    first = S.overview(supa)
-    assert first["cached"] is False and calls["n"] == 2          # ours + baseline
-    second = S.overview(supa)
-    assert second["cached"] is True and calls["n"] == 2
-    assert second["ranking"] == first["ranking"]
-    # an admin change (asset importance) changes the input -> recomputed
-    supa.table("assets").update({"importance": "critical"}).eq("ip", META_IP).execute()
-    third = S.overview(supa)
-    assert third["cached"] is False and calls["n"] == 4
-    # and the cache expires
-    monkeypatch.setattr(S, "CACHE_TTL", 0)
-    assert S.overview(supa)["cached"] is False
-
-
-# ---- M8 SLA escalation between scans -----------------------------------------
-def test_worker_escalates_overdue_tickets_on_a_timer(supa, monkeypatch):
-    from soar import ticketing, worker
-    supa.add("tickets", title="old", status="open", escalated=False,
-             sla_due_at="2020-01-01T00:00:00+00:00", severity="high")
-    calls = []
-    real = ticketing.escalate_overdue
-    monkeypatch.setattr(ticketing, "escalate_overdue", lambda: calls.append(1) or real())
-    t = worker.maybe_escalate(0.0, now=1000.0)
-    assert t == 1000.0 and calls == [1]
-    assert supa.rows("tickets")[0]["status"] == "escalated"
-    assert worker.maybe_escalate(t, now=1000.0 + 10) == t and calls == [1]       # not yet
-    assert worker.maybe_escalate(t, now=1000.0 + worker.ESCALATE_EVERY) > t and calls == [1, 1]
-
-
 # ---- M7 device authorization + MAC change -------------------------------------
 def test_admin_authorizes_and_revokes_a_device(supa, audit_actions):
     from fastapi.testclient import TestClient
@@ -335,7 +239,7 @@ def test_admin_authorizes_and_revokes_a_device(supa, audit_actions):
     api = TestClient(main.app)
     uplink.push_scan({"scope": "lab", "summary": {}}, [score_host(make_host())])
     assert supa.rows("assets")[0]["is_rogue"] is True                  # first sight
-    admin, analyst = make_user(supa, "admin"), make_user(supa, "analyst", totp=False)
+    admin, analyst = make_user(supa, "admin"), make_user(supa, "analyst")
     assert api.post("/assets/authorize", headers=analyst["h"], json={"ip": META_IP}).status_code == 403
     assert api.post("/assets/authorize", headers=admin["h"], json={"ip": "192.168.56.200"}).status_code == 404
     r = api.post("/assets/authorize", headers=admin["h"], json={"ip": META_IP, "note": "lab target"})
@@ -403,6 +307,24 @@ def test_cloud_copy_reveals_local_truncation(supa):
 
 
 # ---- M9 report -----------------------------------------------------------------
+def _samba_host():
+    from tests.conftest import make_host
+    h = make_host()
+    h["services"] += [
+        {"port": 139, "protocol": "tcp", "state": "open", "service_name": "netbios-ssn",
+         "product": "Samba smbd", "version": "3.0.20", "cpe": "cpe:/a:samba:samba:3.0.20", "banner": ""},
+        {"port": 445, "protocol": "tcp", "state": "open", "service_name": "netbios-ssn",
+         "product": "Samba smbd", "version": "3.0.20", "cpe": "cpe:/a:samba:samba:3.0.20", "banner": ""},
+    ]
+    for port in (139, 445):
+        h["vulnerabilities"].append(
+            {"cve_id": "CVE-2007-2447", "cvss_score": 9.8, "cvss_vector": "", "severity": "critical",
+             "epss_score": 0.9, "epss_percentile": 0.99, "in_kev": True, "kev_due_date": None,
+             "description": "usermap_script", "port": port, "product": "Samba smbd",
+             "version": "3.0.20", "confidence": "version-confirmed"})
+    return h
+
+
 def test_report_groups_ports_and_has_the_new_sections(supa):
     pytest.importorskip("reportlab")
     from ml.risk_score import score_host
@@ -418,7 +340,7 @@ def test_report_groups_ports_and_has_the_new_sections(supa):
     for section in ("Default credentials and TLS certificates", "Version unconfirmed",
                     "All open findings", "What an attacker can do", "Findings in this report"):
         assert section in text, section
-    for gone in ("Patch prioritization", "Remediation history"):    # FYP-1: no fix sections
+    for gone in ("Patch prioritization", "Remediation history"):    # the report has no fix sections
         assert gone not in text, gone
     assert "139, 445" in text
 
@@ -453,46 +375,3 @@ def test_nuclei_and_matcher_report_of_one_cve_share_one_row(supa):
     uplink.push_scan({"scope": "lab", "summary": {}}, [h])
     rows = [v for v in supa.rows("vulnerabilities") if v["cve_id"] == "CVE-2011-2523"]
     assert len(rows) == 1 and rows[0]["status"] == "open"
-
-
-def test_stored_network_knows_anonymous_ftp_from_the_ticket(supa):
-    """The database keeps no usernames/passwords; the default-credential ticket
-    title says which login worked, so the ranking can skip 'lock anonymous'."""
-    from ml.risk_score import score_host
-    from scanner import uplink
-    from soar import prioritization_store as S
-    from soar import ticketing
-    from tests.conftest import make_host
-    h = make_host()
-    h["services"][0]["has_default_cred"] = True
-    h["default_creds"].append({"ip": META_IP, "port": 21, "service": "ftp",
-                               "username": "anonymous", "password": "x"})
-    h = score_host(h)
-    uplink.push_scan({"scope": "lab", "summary": {}}, [h])
-    ticketing.open_tickets_for_scan([h])
-    hosts = S.load_hosts(supa)
-    assert {(c["port"], c["username"]) for c in hosts[0]["default_creds"]} == {(21, "anonymous"), (22, "msfadmin")}
-    labels = [r["label"] for r in S.overview(supa)["ranking"]]
-    assert "Lock default account on :21" not in labels
-    assert "Lock default account on :22" in labels
-
-
-def test_same_cve_in_two_different_programs_stays_two_tickets(supa):
-    """Terrapin (CVE-2023-48795) in OpenSSH :22 and ProFTPD :2121 needs two fixes."""
-    from ml.risk_score import score_host
-    from scanner import uplink
-    from soar import ticketing
-    from tests.conftest import make_host
-    h = make_host()
-    h["services"].append({"port": 2121, "protocol": "tcp", "state": "open", "service_name": "ftp",
-                          "product": "ProFTPD", "version": "1.3.1", "cpe": "", "banner": ""})
-    for port, prod in ((22, "OpenSSH"), (2121, "ProFTPD")):
-        h["vulnerabilities"].append({"cve_id": "CVE-2023-48795", "cvss_score": 9.0, "severity": "critical",
-                                     "epss_score": 0.9, "in_kev": False, "port": port, "product": prod,
-                                     "confidence": "version-confirmed", "description": ""})
-    h = score_host(h)
-    uplink.push_scan({"scope": "lab", "summary": {}}, [h])
-    ticketing.open_tickets_for_scan([h])
-    titles = sorted(t["title"] for t in supa.rows("tickets") if "48795" in t["title"])
-    assert titles == ["CVE-2023-48795 on ftp:2121 (192.168.56.101)",
-                      "CVE-2023-48795 on ssh:22 (192.168.56.101)"]

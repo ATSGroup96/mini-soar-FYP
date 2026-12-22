@@ -18,7 +18,7 @@ from common import syslog_logger as slog
 # A focused default port set keeps lab scans quick; override with full_ports=True
 # Every port a later check looks at must be scanned here, otherwise that
 # check can never fire (tests/test_v15_fixes.py keeps this list in step with
-# netexec_check, tls_check, nuclei_scan, playbooks and prioritization).
+# netexec_check, tls_check, nuclei_scan and the lab's known risky ports).
 DEFAULT_PORTS = (
     "21,22,23,25,53,80,88,110,111,135,139,143,389,443,445,465,512,513,514,587,636,"
     "990,993,995,1099,1433,1524,2049,2121,3268,3269,3306,3389,3632,5061,5432,5900,"

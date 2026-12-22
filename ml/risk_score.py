@@ -47,8 +47,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from .features import (FEATURE_NAMES, FEATURE_EXPLANATION, WATCHLIST_REASON,  # noqa: F401
-                       explain, vuln_to_features)
+from .features import FEATURE_NAMES, WATCHLIST_REASON, explain, vuln_to_features
 
 # points per term (before the confidence factor)
 WEIGHTS = {"cvss": 40.0, "exploit_likelihood": 25.0, "in_kev": 20.0, "has_default_cred": 18.0,

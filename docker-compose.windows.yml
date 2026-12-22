@@ -10,8 +10,7 @@
 #     scanner use TCP connect scans (no ARP, no raw SYN, OS from banners).
 #   * The API publishes port 8000 to Windows so the dashboard can reach it.
 #   * data/ and audit/ live in Docker volumes (not on the F: drive): SQLite
-#     and the audit file lock work reliably there. secrets/ stays a read-only
-#     folder mount so you can see and back up the SSH key.
+#     and the audit file lock work reliably there.
 # =============================================================================
 x-engine: &engine
   image: mini-soar-engine:latest
@@ -25,7 +24,6 @@ x-engine: &engine
     - minisoar-data:/app/data
     - minisoar-audit:/app/audit
     - ./reports/out:/app/reports/out
-    - ./secrets:/app/secrets:ro
 
 services:
 
@@ -34,11 +32,6 @@ services:
     command: ["scan", "--scope", "env"]
     restart: "no"
     profiles: ["tools"]          # run on demand: .\start.ps1 scan
-
-  soar:
-    <<: *engine
-    entrypoint: ["python", "-m", "soar.worker"]
-    restart: unless-stopped
 
   api:
     <<: *engine
@@ -55,7 +48,6 @@ services:
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-auto}
-        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
     env_file: .env
     ports:
       - "3000:3000"

@@ -28,8 +28,7 @@ def _gather() -> dict:
     """Current state from Supabase. Only OPEN findings and OPEN ports count."""
     client = get_service_client()
     if not client:
-        return {"assets": [], "vulns": [], "services": [], "all_services": [], "tls": [],
-                "tickets": [], "remediations": []}
+        return {"assets": [], "vulns": [], "services": [], "all_services": [], "tls": []}
     from common.db import fetch_all
     services = fetch_all(client, "services")
     vulns = fetch_all(client, "vulnerabilities", eq={"status": "open"})
@@ -40,8 +39,6 @@ def _gather() -> dict:
         "services": [s for s in services if (s.get("state") or "open") == "open"],
         "all_services": services,
         "tls": _safe_fetch(client, "tls_certs"),
-        "tickets": fetch_all(client, "tickets"),
-        "remediations": fetch_all(client, "remediations"),
     }
 
 
@@ -71,13 +68,24 @@ def _hosts_for_mitre(data: dict) -> list[dict]:
     return list(by_asset.values())
 
 
+def finding_key(v: dict, services: dict | None = None) -> tuple:
+    """Same machine + same software + same CVE (or tool check) = the same problem,
+    whichever port it was seen on (Samba on 139 and 445). The same CVE in two
+    different programs (OpenSSH on 22 and ProFTPD on 2121) is two problems."""
+    svc = (services or {}).get(v.get("service_id")) or {}
+    product = (svc.get("product") or "").strip().lower()
+    if v.get("cve_id"):
+        return (v.get("asset_id"), "cve", v["cve_id"], product)
+    return (v.get("asset_id"), v.get("source") or "",
+            v.get("finding_key") or v.get("title") or v.get("id"), product)
+
+
 def group_findings(data: dict) -> list[dict]:
     """
     One row per (host, program, CVE / tool finding), with every port it was seen on.
     The same Samba CVE on 139 and 445 is one problem with one fix, so it is
     listed (and counted) once.
     """
-    from soar.ticketing import finding_key
     ip_of = {a["id"]: str(a.get("ip") or "-").split("/")[0] for a in data["assets"]}
     svcs = {s["id"]: s for s in data.get("all_services", data.get("services", []))}
     port_of = {i: s.get("port") for i, s in svcs.items()}
@@ -268,7 +276,7 @@ def build_latest_report() -> str:
 
     story.append(Paragraph(
         "This report was produced by the Mini-SOAR platform against an authorized "
-        "lab environment. All scanning and remediation were restricted to the "
+        "lab environment. All scanning was restricted to the "
         "configured allowlist.", styles["Italic"]))
 
     SimpleDocTemplate(str(out_path), pagesize=A4,

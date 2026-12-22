@@ -5,12 +5,9 @@
   .\start.ps1 scan                 ...and scan the whole authorized scope
   .\start.ps1 scan 192.168.103.105 ...and scan one host
   .\start.ps1 update               after new code: rebuild, sync CVEs, scan
-  .\start.ps1 enroll <ip> [admin]  prepare a lab host for auto-fix (asks its admin password once)
-  .\start.ps1 check  <ip>          test if a host is ready for auto-fix (changes nothing)
-  .\start.ps1 logs [service]       live logs (soar, api, scanner, dashboard)
+  .\start.ps1 logs [service]       live logs (api, scanner, dashboard)
   .\start.ps1 stop                 stop everything
   .\start.ps1 train                rebuild the ML dataset + retrain the exploit model (~20 min)
-  .\start.ps1 totp-reset <email>   remove a user's 2FA so they can enrol again
 
   If Windows blocks the script:  powershell -ExecutionPolicy Bypass -File .\start.ps1
   (or just use run.bat, which does that for you)
@@ -57,35 +54,8 @@ if ($envText -notmatch "(?m)^\s*NETWORK_MODE\s*=\s*nat") {
   Write-Host "  [!]  Tip: add NETWORK_MODE=nat to .env (the Windows compose file also forces it)." -ForegroundColor Yellow
 }
 
-# --- enroll / check a target -------------------------------------------------
-if ($Command -eq "enroll" -or $Command -eq "check") {
-  if (-not $Arg1) { Write-Host "usage: .\start.ps1 enroll <target-ip> [admin-user]"; exit 1 }
-  if ($Command -eq "enroll" -and -not (Test-Path "secrets\lab_id_rsa")) {
-    Write-Host "-- no engine SSH key yet: creating secrets\lab_id_rsa (RSA, works with old servers too)"
-    New-Item -ItemType Directory -Force -Path "secrets" | Out-Null
-    $secretsDir = (Resolve-Path "secrets").Path
-    Dc build api | Out-Null
-    & docker run --rm -v "${secretsDir}:/s" --entrypoint python mini-soar-engine:latest -c `
-      "import paramiko; k=paramiko.RSAKey.generate(2048); k.write_private_key_file('/s/lab_id_rsa'); open('/s/lab_id_rsa.pub','w').write(k.get_name()+' '+k.get_base64()+' mini-soar-engine\n')"
-    if (Test-Path "secrets\lab_id_rsa") { Ok "key created" } else { Bad "could not create the key"; exit 1 }
-  }
-  if ($Command -eq "check") {
-    Dc run --rm --entrypoint python api -m soar.enroll $Arg1 --check-only
-  } elseif ($Arg2) {
-    Dc run --rm --entrypoint python api -m soar.enroll $Arg1 --admin-user $Arg2
-  } else {
-    Dc run --rm --entrypoint python api -m soar.enroll $Arg1
-  }
-  exit $LASTEXITCODE
-}
-
 # --- one-off tools ---------------------------------------------------------------
 if ($Command -eq "train") { Dc run --rm --entrypoint python api -m ml.real_dataset; if ($LASTEXITCODE -eq 0) { Dc run --rm --entrypoint python api -m ml.train_kev }; exit $LASTEXITCODE }
-if ($Command -eq "totp-reset") {
-  if (-not $Arg1) { Write-Host "usage: .\start.ps1 totp-reset <email>"; exit 1 }
-  Dc run --rm --entrypoint python api -m soar.totp_2fa reset $Arg1
-  exit $LASTEXITCODE
-}
 
 # --- start ---------------------------------------------------------------------
 if ($Command -eq "update") {

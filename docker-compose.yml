@@ -2,13 +2,12 @@
 # Mini-SOAR — service orchestration (Linux host, e.g. Kali VM)
 #
 #   scanner    : one-shot scan + CVE match + ML score + uplink (run on demand)
-#   soar       : remediation worker (executes approved + 2FA-verified fixes)
 #   api        : FastAPI gateway used by the dashboard (port 8000)
 #   dashboard  : Next.js web UI (port 3000)
 #
-# scanner / soar / api share ONE engine image and use the host's network so
+# scanner / api share ONE engine image and use the host's network so
 # they can see the VirtualBox Host-only lab directly (ARP discovery, OS
-# detection and SSH need raw access). Every target is still filtered by
+# detection need raw access). Every target is still filtered by
 # ALLOWED_RANGES / DENY_HOSTS in code before a single packet is sent.
 # =============================================================================
 x-engine: &engine
@@ -22,7 +21,6 @@ x-engine: &engine
     - ./data:/app/data
     - ./audit:/app/audit
     - ./reports/out:/app/reports/out
-    - ./secrets:/app/secrets:ro
 
 services:
 
@@ -31,11 +29,6 @@ services:
     command: ["scan", "--scope", "env"]
     restart: "no"
     profiles: ["tools"]          # run on demand: docker compose run --rm scanner ...
-
-  soar:
-    <<: *engine
-    entrypoint: ["python", "-m", "soar.worker"]
-    restart: unless-stopped
 
   api:
     <<: *engine
@@ -52,7 +45,6 @@ services:
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
-        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
     env_file: .env
     ports:
       - "3000:3000"

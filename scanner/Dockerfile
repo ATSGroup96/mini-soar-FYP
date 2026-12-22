@@ -1,5 +1,5 @@
 # =============================================================================
-# Mini-SOAR engine image — used by the scanner, soar worker and API gateway.
+# Mini-SOAR engine image — used by the scanner and the API gateway.
 # Includes nmap (for python-nmap), libpcap (scapy), the SSH client, Nuclei
 # (template checks) and NetExec (read-only SMB / RDP / WinRM posture checks).
 #
@@ -38,17 +38,11 @@ RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 
 
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
-# optional: web push notifications (the engine works without it)
-COPY requirements-push.txt /app/requirements-push.txt
-RUN pip install --no-cache-dir -r /app/requirements-push.txt \
-    || echo "pywebpush not installed: push notifications stay off"
 
 COPY common/   /app/common/
 COPY scanner/  /app/scanner/
 COPY intel/    /app/intel/
 COPY ml/       /app/ml/
-COPY soar/     /app/soar/
-COPY syslog/   /app/syslog/
 COPY reports/  /app/reports/
 COPY api/      /app/api/
 
