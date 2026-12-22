@@ -1,5 +1,5 @@
-"""Whole flows, from 'scan' to 'ticket closed', with every real module in the
-chain (only nmap, the target's SSH and Supabase are stand-ins)."""
+"""Whole flows, from 'scan' to 'results in the cloud', with every real module in
+the chain (only nmap, the default-password check and Supabase are stand-ins)."""
 import multiprocessing as mp
 
 import pytest
@@ -95,44 +95,18 @@ def test_second_scan_is_refused_while_one_runs(lab, tmp_path):
     assert engine.run_scan([META_IP])["hosts"]           # works again afterwards
 
 
-def test_scan_to_fix_to_closed_ticket(lab, supa, monkeypatch):
-    """The demo, start to end: scan -> tickets -> dry-run -> approve with 2FA ->
-    worker fixes over SSH -> verified -> re-scan confirms -> tickets closed."""
-    pyotp = pytest.importorskip("pyotp")
-    from soar import approval, remediation, totp_2fa, worker
-
+def test_rescan_after_ports_close_marks_findings_fixed(lab, supa):
+    """Scan -> results in the cloud -> the lab closes ports 21 and 23 ->
+    the next scan marks those findings fixed and the risk trend goes down."""
     r = engine.run_scan([META_IP])
-    assert r["uplink"]["mode"] == "cloud" and r["meta"]["summary"]["tickets_opened"] == 3
-    tickets = {t["title"].split(" (")[0]: t for t in supa.rows("tickets")}
-    assert set(tickets) == {"CVE-2011-2523 on ftp:21 [KEV]", "Clear-text service telnet:23",
-                            "Default credential 'msfadmin' on ssh:22"}
+    assert r["uplink"]["mode"] == "cloud"
     assert supa.rows("assets")[0]["risk_grade"] in ("D", "F")
+    assert {v["cve_id"]: v["status"] for v in supa.rows("vulnerabilities")} == \
+        {"CVE-2011-2523": "open", "CVE-2008-0166": "open"}
 
-    secret = totp_2fa.new_secret()
-    admin = supa.add("profiles", email="admin@lab.local", role="admin",
-                     totp_secret=totp_2fa.seal_secret(secret), totp_enrolled=True)
-    ran = []
-    monkeypatch.setattr(remediation, "run_remote",
-                        lambda ip, cmds, check=True: ran.extend(cmds) or [(c, 0, "ok") for c in cmds])
-    monkeypatch.setattr(worker, "verify_fix", lambda ip, params, action: True)
-
-    for title in ("Clear-text service telnet:23", "CVE-2011-2523 on ftp:21 [KEV]"):
-        t = tickets[title]
-        act = t["suggested_action"]
-        rid = approval.create_request(t["id"], META_IP, act["action_type"], act["params"],
-                                      admin["id"])["remediation"]["id"]
-        approval.approve_and_arm(rid, dict(admin), pyotp.TOTP(secret).now())
-    assert worker.run_once(supa) == 2 and len(ran) == 2
-    assert all(x["status"] == "succeeded" and x["verified_fixed"] for x in supa.rows("remediations"))
-
-    # the lab now really has ports 21 and 23 closed -> the re-scan proves it
     after = dict(META_NMAP, tcp={22: META_NMAP["tcp"][22]})
     lab["nmap"] = FakeNmap({META_IP: after})
     r2 = engine.run_scan([META_IP])
-    status = {t["title"].split(" (")[0]: t["status"] for t in supa.rows("tickets")}
-    assert status["CVE-2011-2523 on ftp:21 [KEV]"] == "resolved"
-    assert status["Clear-text service telnet:23"] == "resolved"
-    assert status["Default credential 'msfadmin' on ssh:22"] == "open"      # not fixed yet
     vul = {v["cve_id"]: v["status"] for v in supa.rows("vulnerabilities")}
     assert vul == {"CVE-2011-2523": "remediated", "CVE-2008-0166": "open"}
     assert r2["uplink"]["changes"]["ports_closed"] == 2
@@ -143,14 +117,10 @@ def test_scan_to_fix_to_closed_ticket(lab, supa, monkeypatch):
 def test_timed_out_scan_closes_nothing_end_to_end(lab, supa):
     """Replay of 13 Nov: second scan times out -> nothing is 'fixed'."""
     engine.run_scan([META_IP])
-    opened = len(supa.rows("tickets"))
     lab["nmap"] = FakeNmap({META_IP: {"addresses": {"mac": "08:00:27:AA:BB:CC"}}}, raw_xml=TIMEOUT_XML)
     r = engine.run_scan([META_IP])
     s = r["meta"]["summary"]
     assert r["hosts"][0]["scan_ok"] is False
-    assert (s["tickets_resolved"], s["tickets_opened"]) == (0, 0)
-    assert len(supa.rows("tickets")) == opened
-    assert all(t["status"] == "open" for t in supa.rows("tickets"))
     assert all(v["status"] == "open" for v in supa.rows("vulnerabilities"))
     assert all(x["state"] == "open" for x in supa.rows("services"))
     assert supa.rows("assets")[0]["risk_grade"] in ("D", "F")              # grade not reset to A
@@ -165,7 +135,6 @@ def test_new_port_between_scans_is_reported(lab, supa):
     lab["nmap"] = FakeNmap({META_IP: more})
     r = engine.run_scan([META_IP])
     assert r["uplink"]["changes"]["ports_opened"] == 1
-    assert any(t["title"].startswith("Exposed bind shell") for t in supa.rows("tickets"))
     assert "New open port" in [n["title"] for n in supa.rows("notifications")]
 
 
@@ -224,13 +193,3 @@ def test_mark_rogue_offline_does_nothing():
     h = make_host()
     engine._mark_rogue(h)
     assert "is_rogue" not in h
-
-
-def test_fyp1_build_scan_opens_no_tickets(lab, supa, monkeypatch):
-    """FYP-1 build: the scan does milestones 1-5 only, no tickets, no fix checks."""
-    monkeypatch.setattr(engine, "LATER_MILESTONES", False)
-    r = engine.run_scan([META_IP])
-    s = r["meta"]["summary"]
-    assert r["hosts"] and "tickets_opened" not in s and "fix_checks" not in s
-    assert supa.rows("tickets") == []
-    assert supa.rows("assets")[0]["risk_grade"] in ("D", "F")   # ML score still there

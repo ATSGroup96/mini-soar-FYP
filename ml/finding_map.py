@@ -95,7 +95,7 @@ def _intel(conn, cve_id: str) -> dict:
 
 def to_vuln(f: dict, conn=None, watch: set | None = None) -> dict:
     """One Nuclei / NetExec finding -> a vulnerability dict the rest of the
-    pipeline (ML score, tickets, prioritization, report) can use."""
+    pipeline (ML score, database, dashboard, report) can use."""
     cve = (f.get("cve_id") or "").upper() or None
     sev = (f.get("severity") or "").lower()
     cvss = f.get("cvss_score")

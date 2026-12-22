@@ -33,7 +33,7 @@ if grep -q '^NEXT_PUBLIC_API_URL=http://localhost' .env; then
   echo "[WARN] NEXT_PUBLIC_API_URL uses localhost. If you open the dashboard from"
   echo "       another machine (e.g. Windows), set it to http://<this-VM-lab-IP>:8000"
 fi
-mkdir -p data audit reports/out secrets
+mkdir -p data audit
 
 ENGINE_PY=(docker compose run --rm --entrypoint python api)
 
@@ -48,9 +48,9 @@ if [[ "${ans:-N}" =~ ^[Yy]$ ]]; then
   # the exploit model ships with the project (data/model/kev_*); no training needed
 fi
 
-echo "[up] Starting API, SOAR worker and dashboard..."
-# --remove-orphans also stops containers of services removed in newer versions (honeypot, v14)
-docker compose up -d --remove-orphans api soar dashboard
+echo "[up] Starting API and dashboard..."
+# --remove-orphans also stops containers of services removed in newer versions (honeypot, soar)
+docker compose up -d --remove-orphans api dashboard
 
 LABIP=$(ip -4 -o addr show 2>/dev/null | awk '$4 ~ /^192\.168\.56\./ {split($4,a,"/"); print a[1]; exit}')
 LABIP=${LABIP:-<this-VM-IP>}

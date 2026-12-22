@@ -73,7 +73,7 @@ def test_run_end_to_end_and_test_split_not_used_for_choices(tmp_path, small, mon
     assert r["chosen_seed"] in (1, 2, 3) and len(r["mlp_seeds"]) == 3
     json.loads((tmp_path / "res.json").read_text(encoding="utf-8"))
     md = (tmp_path / "res.md").read_text(encoding="utf-8")
-    assert "## Test 2026-03-01 to 2026-11-01" in md and "Shimizu" in md and "round1" in md
+    assert "## Test 2026-03-01 to 2026-11-01" in md and "Shimizu" in md and "Round 1" in md
     # saved model loads and gives probabilities for a live-style row
     model, meta = km.load(tmp_path / "model")
     row = {"epss_percentile": 0.9, "cvss_score": 9.8, "age_days": 30, "cwe": "CWE-79",

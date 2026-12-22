@@ -7,7 +7,7 @@ For each snapshot date S (EPSS of that day, table intel.epss_history):
   label = 1 if CISA added the CVE to KEV in [S, end), else 0; end = S + 12 months,
           except the test snapshot 2026-03-01: end = 2026-11-01 (8 months, newest full data)
   split = train (2022, 2023, 2024) / val (2025) / test (2026)
-Round 1 (train 2022-2023, val 2024, test 2025) is kept in docs/ml/*_round1.*
+Round 1 used train 2022-2023, val 2024, test 2025.
 
 Sources: NVD (CVSS, vector, CWE, publish date), FIRST EPSS (score + percentile on S),
 CISA KEV (dateAdded -> label). Every value can be checked on the official sites.
@@ -243,8 +243,8 @@ def _write_card(card: Path, stats: list[dict], kev_last: str, nvd_last: str,
         "- Snapshots on 1 March (EPSS v2 from Feb 2022 scores every CVE; each date is before an "
         "EPSS model switch). Round 2: train 2022 + 2023 + 2024, validation 2025, test 2026 "
         "(never seen before the final run).",
-        "- Round 1 (train 2022 + 2023, validation 2024, test 2025) is kept in "
-        "`docs/ml/results_round1.md` and `docs/ml/dataset_card_round1.md`.",
+        "- Round 1 used train 2022 + 2023, validation 2024, test 2025; the model was behind "
+        "EPSS alone there, which round 2 fixes.",
         "- Removed: CVEs not in NVD, not public yet on S, NVD-rejected, already in KEV before S.",
         "- Removed: CVEs published before 2016 and CVEs without a CVSS score (both leak the "
         "label, see the audit below).",

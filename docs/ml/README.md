@@ -28,7 +28,7 @@ Train 2022-2024, validation 2025, test 1 Mar - 1 Nov 2026 (never seen before the
 | CVSS only | 0.0007 | 9.5 % | 18.6 % |
 
 The final score is clearly better than CVSS-only and the Shimizu rule (95 % ranges above 0) and
-on par with EPSS alone. Round 1 (test 2025) lost to EPSS: `results_round1.md`. Full tables:
+on par with EPSS alone. An earlier round (test 2025) lost to EPSS; this round fixes that. Full tables:
 `results.md`. Graphs: `*.png` in this folder.
 
 ## Live risk score (`ml/risk_score.py`)
@@ -48,7 +48,6 @@ python -m ml.real_dataset             # dataset + dataset card
 python -m ml.train_kev                # train + evaluate (about 17 min); --points-only for the bands
 python -m ml.plots --importance       # feature importance (needs torch)
 python -m ml.plots                    # graphs (needs matplotlib)
-python -m ml.demo_score [CVE ...]     # live check on real CVEs (read-only)
 ```
 
 ## Limitations

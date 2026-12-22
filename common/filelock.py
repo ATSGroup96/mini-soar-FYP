@@ -2,7 +2,7 @@
 Cross-platform exclusive file lock (Linux: fcntl, Windows: msvcrt).
 
 Used for "one scan at a time" (data/.scan.lock) and for the audit hash chain
-(audit/.lock), because the scanner, API and SOAR worker are separate
+(audit/.lock), because the scanner and the API are separate
 processes that share these files - in Docker containers on Linux, or as plain
 processes on Windows (NETWORK_MODE=native).
 

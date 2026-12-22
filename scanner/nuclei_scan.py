@@ -4,7 +4,7 @@ Nuclei template checks (misconfigurations, exposed panels, default logins).
 Runs ProjectDiscovery Nuclei against the open services nmap found on ONE
 in-scope host and turns its JSONL output into findings. Like Beligiannis et al.
 (2026), Nuclei sits next to Nmap; unlike them, its findings go on to risk
-scoring, prioritization and approved remediation instead of only a report.
+scoring and the dashboard instead of only a report.
 
 Non-intrusive by construction (proposal: "assessment tools are used in their
 non-intrusive check modes only"):

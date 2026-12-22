@@ -1,5 +1,4 @@
 """Safety guard: authorization gate, allowlist, dashboard scope rules."""
-import ipaddress
 
 import pytest
 
@@ -15,7 +14,6 @@ def test_settings_are_read_from_env():
     assert s.deny_hosts == ["192.168.56.1"]
     assert s.authorized_lab_only is True
     assert len(s.aes_key) == 32
-    assert s.ssh_username == "soar"
 
 
 def test_bad_aes_key_becomes_empty(set_env):
@@ -94,31 +92,6 @@ def test_engine_host_ips_setting_is_denied(set_env):
 
 
 # ---- dashboard scope rules ---------------------------------------------------
-def test_validate_accepts_private_24():
-    nets, deny = scope_store.validate(["192.168.110.0/24"], ["192.168.110.1", " "])
-    assert nets == [ipaddress.ip_network("192.168.110.0/24")]
-    assert deny == ["192.168.110.1"]
-
-
-@pytest.mark.parametrize("ranges,deny,msg", [
-    (["8.8.8.0/24"], [], "private"),            # public range
-    (["10.0.0.0/8"], [], "too big"),            # bigger than /22
-    (["banana"], [], "not a valid network"),
-    ([], [], "at least one"),
-    (["192.168.1.0/24"], ["x.y"], "deny list"),
-    (["fd00::/64"], [], "IPv4"),
-])
-def test_validate_rejects(ranges, deny, msg):
-    with pytest.raises(ValueError, match=msg):
-        scope_store.validate(ranges, deny)
-
-
-def test_validate_respects_ceiling(set_env):
-    set_env(SCOPE_CEILING="192.168.56.0/24")
-    with pytest.raises(ValueError, match="SCOPE_CEILING"):
-        scope_store.validate(["10.1.1.0/24"], [])
-
-
 def test_dashboard_scope_overrides_env(supa, set_env):
     set_env(SCOPE_SOURCE="dashboard")
     supa.add("scope_config", id=1, allowed_ranges=["192.168.110.0/24"],
@@ -153,22 +126,25 @@ def test_dashboard_row_with_oversized_range_is_ignored(supa, set_env):
     assert [str(n) for n in sc["allowed_ranges"]] == ["192.168.110.0/24"]
 
 
+def test_dashboard_row_outside_the_ceiling_is_ignored(supa, set_env):
+    set_env(SCOPE_SOURCE="dashboard", SCOPE_CEILING="192.168.110.0/24")
+    supa.add("scope_config", id=1, allowed_ranges=["192.168.120.0/24", "192.168.110.0/24"],
+             deny_hosts=[], authorized=True, authorization_note="own lab")
+    sc = scope_store.effective_scope(force=True)
+    assert [str(n) for n in sc["allowed_ranges"]] == ["192.168.110.0/24"]
+
+
+def test_env_is_the_default_scope_source(monkeypatch):
+    monkeypatch.delenv("SCOPE_SOURCE", raising=False)
+    assert scope_store.scope_source() == "env"
+
+
 def test_falls_back_to_env_when_cloud_is_down(supa, set_env):
     set_env(SCOPE_SOURCE="dashboard")
     supa.fail_tables.add("scope_config")
     sc = scope_store.effective_scope(force=True)
     assert sc["source"] == "env"
     assert allowlist.is_in_scope("192.168.56.101")
-
-
-def test_save_scope_needs_a_note_when_authorizing(supa, set_env):
-    set_env(SCOPE_SOURCE="dashboard")
-    with pytest.raises(ValueError, match="who authorized"):
-        scope_store.save_scope(["192.168.110.0/24"], [], True, "x", "user-1")
-    sc = scope_store.save_scope(["192.168.110.0/24"], ["192.168.110.1"], True,
-                                "Own VirtualBox lab", "user-1")
-    assert sc["authorized"] is True
-    assert supa.rows("scope_config")[0]["updated_by"] == "user-1"
 
 
 def test_windows_adapter_parsing_skips_virtual_and_loopback():

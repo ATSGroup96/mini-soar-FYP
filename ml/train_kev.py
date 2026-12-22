@@ -1,8 +1,8 @@
 """
 Train and evaluate the exploitation model on the real dataset (ML plan step C, round 2).
 
-Round 1 (train 2022-2023, val 2024, test 2025) is kept in docs/ml/results_round1.md: there the
-model was behind EPSS alone. Round 2 fixes what round 1 showed, using only train + validation,
+Round 1 (train 2022-2023, val 2024, test 2025) left the model behind EPSS alone.
+Round 2 fixes what round 1 showed, using only train + validation,
 and is judged on a test year that was never looked at (2026-03-01 to 2026-11-01).
 
 Order (fixed before the run):
@@ -455,8 +455,8 @@ def _write_md(r: dict, path: Path) -> None:
         f"Trained: {r['trained']} by `python -m ml.train_kev` ({r['minutes']} min). "
         "Label: added to CISA KEV (12-month window; the test window is "
         f"{r['test_window'][0]} to {r['test_window'][1]}). Data: `docs/ml/dataset_card.md`.", "",
-        "Round 1 (test 2025, where the model was behind EPSS alone) is kept in "
-        "`docs/ml/results_round1.md`. Round 2 was designed with train + validation only; "
+        "Round 1 (test 2025) left the model behind EPSS alone. "
+        "Round 2 was designed with train + validation only; "
         "the 2026 test year was not looked at before this run.", "",
         "| Split | Snapshots | Rows | Positives |", "|---|---|---|---|",
     ]

@@ -141,7 +141,7 @@ def test_failed_scan_is_not_reported_as_no_open_ports(monkeypatch):
 
 def test_host_timeout_is_a_failed_scan(monkeypatch, audit_actions):
     """What happened on 13 Nov: nmap hit --host-timeout, listed the host as up
-    with no ports, and 66 tickets were closed as 'fixed'."""
+    with no ports, and 66 findings were closed as 'fixed'."""
     xml = ('<nmaprun><host starttime="1" endtime="2" timedout="true"><status state="up"/>'
            f'<address addr="{META}" addrtype="ipv4"/></host></nmaprun>')
     use_nmap(monkeypatch, FakeNmap({META: {}}, raw_xml=xml))

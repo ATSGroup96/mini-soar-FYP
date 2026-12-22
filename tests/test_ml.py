@@ -1,5 +1,4 @@
 """Risk score (step E): inputs, formula, exact explanations, grades, exploit model link."""
-import numpy as np
 import pytest
 
 from ml import features, risk_score

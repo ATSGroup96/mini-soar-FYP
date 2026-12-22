@@ -3,7 +3,7 @@ Central configuration loader.
 
 Reads the .env file once and exposes typed settings. Also performs the
 hard authorization checks that the rest of the platform relies on:
-nothing may scan or remediate unless AUTHORIZED_LAB_ONLY=true and an
+nothing may scan unless AUTHORIZED_LAB_ONLY=true and an
 allowlist is configured.
 """
 from __future__ import annotations
@@ -55,14 +55,6 @@ class Settings:
     nvd_api_key: str = ""
     nvd_sync_days: int = 30
 
-    # soar
-    ssh_private_key_path: str = ""
-    ssh_username: str = ""
-    force_dry_run: bool = False
-
-    # 2fa
-    totp_issuer: str = "Mini-SOAR-Lab"
-
     # syslog
     syslog_host: str = "127.0.0.1"
     syslog_port: int = 514
@@ -92,10 +84,6 @@ def get_settings() -> Settings:
         intel_db_path=_get("INTEL_DB_PATH", "./data/intel.sqlite"),
         nvd_api_key=_get("NVD_API_KEY"),
         nvd_sync_days=int(_get("NVD_SYNC_DAYS", "30") or 30),
-        ssh_private_key_path=_get("SSH_PRIVATE_KEY_PATH"),
-        ssh_username=_get("SSH_USERNAME"),
-        force_dry_run=_get("FORCE_DRY_RUN").lower() == "true",
-        totp_issuer=_get("TOTP_ISSUER", "Mini-SOAR-Lab"),
         syslog_host=_get("SYSLOG_HOST", "127.0.0.1"),
         syslog_port=int(_get("SYSLOG_PORT", "514") or 514),
         syslog_proto=_get("SYSLOG_PROTO", "udp"),

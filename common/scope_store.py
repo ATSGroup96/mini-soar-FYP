@@ -1,13 +1,13 @@
 """
-Effective scan/remediation scope, editable from the dashboard.
+The scan scope: which addresses the scanner may touch.
 
 Where the scope comes from (SCOPE_SOURCE in .env):
-  * "dashboard" (default): the single row in public.scope_config, set by an
-    admin with a TOTP code on the Settings page. If that row is missing or
-    Supabase is unreachable, the .env values are used instead.
-  * "env": only .env (ALLOWED_RANGES / DENY_HOSTS / AUTHORIZED_LAB_ONLY).
+  * "env" (default): only .env (ALLOWED_RANGES / DENY_HOSTS /
+    AUTHORIZED_LAB_ONLY). The dashboard shows it read-only.
+  * "dashboard": the single row in public.scope_config in Supabase. If that
+    row is missing or Supabase is unreachable, the .env values are used.
 
-Safety rules that the dashboard can NOT change (only .env can):
+Safety rules that the database row can NOT change (only .env can):
   * AUTHORIZED_LAB_ONLY=true in .env is still the master switch.
   * Every range must sit inside SCOPE_CEILING (default: private ranges only).
   * Every range must be /22 or smaller (max 1024 addresses).
@@ -18,7 +18,6 @@ from __future__ import annotations
 import ipaddress
 import subprocess
 import time
-from datetime import datetime, timezone
 
 from .config import get_settings, _get, _parse_cidrs
 
@@ -28,7 +27,7 @@ _cache: dict = {"t": 0.0, "v": None}
 
 
 def scope_source() -> str:
-    return (_get("SCOPE_SOURCE", "dashboard") or "dashboard").lower()
+    return (_get("SCOPE_SOURCE", "env") or "env").lower()
 
 
 def ceiling() -> list:
@@ -111,40 +110,6 @@ def _inside_ceiling(net) -> bool:
     return any(net.version == c.version and net.subnet_of(c) for c in ceiling())
 
 
-def validate(ranges: list[str], deny: list[str]) -> tuple[list, list[str]]:
-    """Raise ValueError with a clear message if anything is not allowed."""
-    nets = []
-    for r in ranges:
-        r = (r or "").strip()
-        if not r:
-            continue
-        try:
-            net = ipaddress.ip_network(r, strict=False)
-        except ValueError:
-            raise ValueError(f"'{r}' is not a valid network (example: 192.168.110.0/24)")
-        if net.version != 4:
-            raise ValueError(f"{net}: only IPv4 ranges are supported")
-        if not net.is_private:
-            raise ValueError(f"{net}: only private (lab) ranges are allowed")
-        if net.prefixlen < MIN_PREFIX:
-            raise ValueError(f"{net}: too big; use /{MIN_PREFIX} or smaller (e.g. /24)")
-        if not _inside_ceiling(net):
-            raise ValueError(f"{net}: outside SCOPE_CEILING set in .env")
-        nets.append(net)
-    if not nets:
-        raise ValueError("give at least one allowed range")
-    clean_deny = []
-    for d in deny:
-        d = (d or "").strip()
-        if not d:
-            continue
-        try:
-            clean_deny.append(str(ipaddress.ip_address(d)))
-        except ValueError:
-            raise ValueError(f"'{d}' is not a valid IP address for the deny list")
-    return nets, clean_deny
-
-
 def _db_row() -> dict | None:
     from .db import get_service_client
     client = get_service_client()
@@ -187,22 +152,3 @@ def effective_scope(force: bool = False) -> dict:
     v["deny_hosts"] = sorted(set(v["deny_hosts"]) | set(engine_ips()))
     _cache.update(t=now, v=v)
     return v
-
-
-def save_scope(ranges: list[str], deny: list[str], authorized: bool, note: str,
-               user_id: str) -> dict:
-    nets, clean_deny = validate(ranges, deny)
-    if authorized and len((note or "").strip()) < 5:
-        raise ValueError("write who authorized this network (e.g. 'Own VirtualBox lab' "
-                         "or 'Written permission from <name>, <date>')")
-    from .db import get_service_client
-    client = get_service_client()
-    if not client:
-        raise RuntimeError("Supabase not configured; set the scope in .env instead")
-    client.table("scope_config").upsert({
-        "id": 1, "allowed_ranges": [str(n) for n in nets], "deny_hosts": clean_deny,
-        "authorized": bool(authorized), "authorization_note": (note or "").strip(),
-        "updated_by": user_id, "updated_at": datetime.now(timezone.utc).isoformat(),
-    }).execute()
-    _cache.update(t=0.0, v=None)
-    return effective_scope(force=True)

@@ -1,6 +1,6 @@
 """Nuclei + NetExec (scanner/nuclei_scan.py, scanner/netexec_check.py), the
 mapping of their findings for the risk model (ml/finding_map.py), and the whole
-path scan -> one finding format -> score -> tickets -> prioritization.
+path scan -> one finding format -> score -> stored finding.
 
 The real tools are never run: subprocess.run is replaced by canned output
 taken from the tools' documented formats."""
@@ -235,9 +235,8 @@ SAMBA = {**META_NMAP, "tcp": {**META_NMAP["tcp"],
                                     "version": "3.0.20", "cpe": "cpe:/a:samba:samba:3.0.20"}}}
 
 
-def test_scan_stores_tool_findings_and_opens_tickets(lab, supa, set_env, monkeypatch):
+def test_scan_stores_tool_findings(lab, supa, set_env, monkeypatch):
     from tests.fakes import FakeNmap
-    from soar import prioritization_store
     lab["nmap"] = FakeNmap({META_IP: dict(SAMBA)})
     set_env(SCAN_NUCLEI="true", SCAN_NETEXEC="true")
     monkeypatch.setattr(nuclei_scan, "binary", lambda: "nuclei")
@@ -256,18 +255,8 @@ def test_scan_stores_tool_findings_and_opens_tickets(lab, supa, set_env, monkeyp
     assert rows["netexec:smbv1-enabled"]["cve_id"] is None
     assert rows["netexec:smbv1-enabled"]["ml_risk_score"] > 0
     assert rows["CVE-2011-2523"]["source"] == "cve"
-    titles = [t["title"] for t in supa.rows("tickets")]
-    assert any(t.startswith("SMBv1 enabled on netbios-ssn:445") for t in titles)
-    assert any(t.startswith("SMB share writable without a password") for t in titles)
-    smb_ticket = next(t for t in supa.rows("tickets") if t["title"].startswith("SMBv1"))
-    assert smb_ticket["suggested_action"]["action_type"] == "block_port"
-    assert "netexec" in smb_ticket["description"]
-
-    # the patch-prioritization model sees them as findings of the 445 component
-    ov = prioritization_store.overview(supa)
-    c445 = next(c for c in ov["improved"]["components"] if c["id"] == f"{META_IP}|445")
-    assert c445["findings"] == 4
-    assert any(x["fix"] == {"type": "block_port", "params": {"port": 445}} for x in ov["ranking"])
+    smb = [v for v in supa.rows("vulnerabilities") if (v.get("finding_key") or "").startswith("netexec:")]
+    assert len(smb) == 4 and all(v["status"] == "open" for v in smb)
 
     # SMB fixed on the host -> the next scan marks the findings remediated
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: Done(""))
@@ -315,12 +304,3 @@ def test_old_database_still_stores_cve_findings(lab, supa, set_env, monkeypatch)
     engine.run_scan([META_IP])
     rows = supa.rows("vulnerabilities")
     assert rows and all(r.get("cve_id") for r in rows)
-
-
-def test_mitre_maps_tool_findings():
-    from reports import mitre_mapping
-    ids = {t["technique_id"] for t in mitre_mapping.map_host({"ip": META_IP, "services": [],
-           "vulnerabilities": [{"finding_key": "netexec:smb-signing-not-required"},
-                               {"finding_key": "netexec:smb-anonymous-share-read"},
-                               {"finding_key": "netexec:rdp-nla-disabled"}]})}
-    assert {"T1557.001", "T1135", "T1039", "T1021.001"} <= ids

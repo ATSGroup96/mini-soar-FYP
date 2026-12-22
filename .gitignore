@@ -46,5 +46,8 @@ Thumbs.db
 .idea/
 .vscode/
 
-# FYP-1 folder: the original data folder kept by setup-fyp1.ps1
+# TypeScript build cache
+dashboard/tsconfig.tsbuildinfo
+
+# old local copy of the data folder (made by an earlier set-up script)
 data.from-git/

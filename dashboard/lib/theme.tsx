@@ -1,7 +1,7 @@
 "use client";
 // Day / Night theme. The choice is kept in this browser (localStorage) and set
 // on <html data-theme> before the first paint (script in app/layout.tsx).
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 
 export type Theme = "light" | "dark";
 const KEY = "ms-theme";
@@ -32,23 +32,3 @@ export const useTheme = () => useContext(Ctx);
 
 // Inline script for <head>: applies the saved theme before React loads (no flash).
 export const THEME_BOOT = `try{var t=localStorage.getItem("${KEY}");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;}catch(e){}`;
-
-const TOKENS = ["base", "panel", "panel2", "edge", "ink", "muted", "accent", "critical", "high", "medium", "low", "info"] as const;
-export type Colors = Record<(typeof TOKENS)[number], string>;
-
-// Real colour values for charts and the topology graph (they cannot use CSS classes).
-export function useColors(): Colors {
-  const { theme } = useTheme();
-  const [c, setC] = useState<Colors | null>(null);
-  useEffect(() => {
-    const s = getComputedStyle(document.documentElement);
-    const out = {} as Colors;
-    for (const t of TOKENS) out[t] = `rgb(${s.getPropertyValue(`--c-${t}`).trim().split(/\s+/).join(",")})`;
-    setC(out);
-  }, [theme]);
-  return useMemo(() => c || {
-    base: "#ECF0F4", panel: "#FFFFFF", panel2: "#F4F6F9", edge: "#D3DAE3", ink: "#111B27",
-    muted: "#4B5A6B", accent: "#3F3FCF", critical: "#B42318", high: "#B54708", medium: "#8A6100",
-    low: "#137333", info: "#0B63A6",
-  }, [c]);
-}

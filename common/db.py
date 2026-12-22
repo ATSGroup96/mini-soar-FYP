@@ -7,7 +7,7 @@ engine still runs fully offline, writing results to the local SQLite store.
 
 One client per THREAD: the API answers requests on several threads at once,
 and one shared HTTP/2 connection used from two threads made Supabase drop it
-("Server disconnected", seen as 500 errors on the Topology page).
+("Server disconnected", seen as 500 errors on the dashboard).
 """
 from __future__ import annotations
 

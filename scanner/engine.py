@@ -1,34 +1,30 @@
 """
-Scan orchestration.
+Scan orchestration: runs one scan from start to end.
 
-Pipeline per run:
-  discover live hosts (scope-gated)
-    -> for each host: port/service/OS scan
-         -> default-credential check
-         -> TLS certificate check
-         -> (optional) offline CVE match        [intel, Part 3]
-         -> (optional) ML explainable risk score [ml,    Part 4]
-    -> encrypted + signed uplink to cloud / offline store
+The 7 steps (shown live on the dashboard through scanner/progress.py):
+  1. find machines        discovery.py      ARP (Scapy), then nmap -sn, allowed addresses only
+  then for every machine:
+  2. scan ports           port_scan.py      nmap: open ports, software versions, OS
+  3. match and score      intel/match.py    CVEs for each software version (offline database)
+                          ml/risk_score.py  a 0-100 risk score for every finding
+  4. try default logins   default_creds.py  a short list of factory logins
+  5. check settings       tls_check.py      TLS certificates
+                          nuclei_scan.py    Nuclei templates (weak set-ups, admin pages)
+  6. check file sharing   netexec_check.py  NetExec, read-only SMB / RDP / WinRM checks
+  7. save results         uplink.py         to Supabase, and an encrypted copy on this PC
 
-The intel and ML stages are imported lazily; if those modules are not present
-yet the scan still completes with everything up to that point.
+Only one scan runs at a time (file lock). A missing tool or a failing step is
+logged and skipped; it never stops the scan.
 """
 from __future__ import annotations
 
 import time
 
-from common.config import assert_authorized_to_run, get_settings
+from common.config import assert_authorized_to_run
 from common.audit import log_event
 from common import syslog_logger as slog
 
 from . import discovery, port_scan, default_creds, tls_check, uplink, progress
-
-# FYP-1 evaluation build: the scan does only milestones 1-5 (discovery, scanning,
-# CVE matching, ML risk score). Ticketing / SLA (milestone 6) and the Fix Impact
-# Preview check (milestone 7) are switched off here on purpose; the tests switch
-# them on to keep that code checked. Set in code (not .env) so it cannot be
-# turned on by accident.
-LATER_MILESTONES = False
 
 
 def _iso(ts: float) -> str:
@@ -206,7 +202,6 @@ def run_scan(targets: list[str] | None = None, full_ports: bool = False) -> dict
 
 
 def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
-    s = get_settings()
     started = time.time()
     from common.scope_store import effective_scope
     scope = (",".join(str(n) for n in effective_scope()["allowed_ranges"])
@@ -242,7 +237,7 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
                 "os_guess": hs.os_guess, "os_accuracy": hs.os_accuracy,
                 "services": services, "tls": [], "default_creds": [],
                 # False when nmap failed or timed out: "no open ports" then proves
-                # nothing, and the upload / ticket steps leave this host untouched
+                # nothing, and the upload step leaves this host untouched
                 "scan_ok": hs.scan_ok,
             }
 
@@ -317,11 +312,7 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
         uplink.mark_scan_failed(live_ctx, e)
         raise
 
-    # milestones 6 + 7 (off in the FYP-1 build, see LATER_MILESTONES above)
-    if LATER_MILESTONES:
-        _later_milestones(scan_meta, host_results)
-
-    # the scan row was written before the ticket step: store the final summary
+    # the scan row was opened by the live results: store the final summary
     if result.get("scan_id"):
         try:
             from common.db import get_service_client
@@ -340,27 +331,3 @@ def _run_scan(targets: list[str] | None, full_ports: bool) -> dict:
     progress.finish("done")
     slog.send(f"=== SCAN DONE {scan_meta['summary']} ===", slog.NOTICE)
     return {"meta": scan_meta, "uplink": result, "hosts": host_results}
-
-
-def _later_milestones(scan_meta: dict, host_results: list) -> None:
-    """Ticketing / SLA (milestone 6) and the Fix Impact Preview check (milestone 7)."""
-    # open SLA-tracked tickets for high-priority findings + escalate overdue
-    try:
-        from soar.ticketing import (open_tickets_for_scan, escalate_overdue,
-                                    resolve_fixed, resolve_by_rescan)
-        resolved = resolve_fixed() + resolve_by_rescan(host_results)
-        opened = open_tickets_for_scan(host_results)
-        escalated = escalate_overdue()
-        scan_meta["summary"]["tickets_opened"] = opened
-        scan_meta["summary"]["tickets_resolved"] = resolved
-        scan_meta["summary"]["tickets_escalated"] = escalated
-    except Exception as e:
-        log_event("engine", "ticketing.error", "", {"error": str(e)[:200]})
-
-    # patch prioritization: compare each verified fix's Fix Impact Preview
-    # with what this scan really found
-    try:
-        from soar.prioritization_store import evaluate_pending
-        scan_meta["summary"]["fix_checks"] = evaluate_pending(host_results)
-    except Exception as e:
-        log_event("engine", "fix_preview.check.error", "", {"error": str(e)[:200]})
