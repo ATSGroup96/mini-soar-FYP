@@ -216,7 +216,7 @@ def test_rogue_flag_is_known_before_the_risk_score(supa):
     assert known["is_rogue"] is False
     a, b = score_host(unknown), score_host(known)
     assert a["vulnerabilities"][0]["ml_risk_score"] > b["vulnerabilities"][0]["ml_risk_score"]
-    assert any("Unauthorized" in r for r in a["vulnerabilities"][0]["ml_reasons"])
+    assert any("Unknown device" in r for r in a["vulnerabilities"][0]["ml_reasons"])
 
 
 def test_mark_rogue_offline_does_nothing():

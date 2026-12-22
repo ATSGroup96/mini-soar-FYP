@@ -253,17 +253,17 @@ def test_reason_wording_follows_the_feature_value():
     score_host(h)
     reasons = " | ".join(r for v in h["vulnerabilities"] for r in v["ml_reasons"])
     assert "Vulnerable version confirmed" not in reasons
-    assert "Listed on CISA" not in reasons
+    assert "Already used in real attacks" not in reasons
     from ml.features import explain
-    assert explain("version_confirmed", 0.0) == "Vulnerable version NOT confirmed"
+    assert explain("version_confirmed", 0.0) == "Version not confirmed: score x 0.75"
     assert explain("version_confirmed", 1.0) == "Vulnerable version confirmed"
-    assert explain("in_kev", 0.0) == "Not on CISA KEV"
-    assert explain("cvss", 0.0) == "CVSS base severity"
+    assert explain("in_kev", 0.0) == "Not on the CISA KEV list"
+    assert explain("cvss", 0.0) == "How severe it is (CVSS)"
 
     h2 = make_host()                                   # confirmed + KEV: positive wording
     score_host(h2)
     r2 = " | ".join(h2["vulnerabilities"][0]["ml_reasons"])
-    assert "Listed on CISA Known-Exploited (KEV) (+" in r2
+    assert "Already used in real attacks (CISA KEV) (+" in r2
 
 
 # ---- M5 prioritization ---------------------------------------------------------
@@ -415,10 +415,12 @@ def test_report_groups_ports_and_has_the_new_sections(supa):
     assert len(samba) == 1 and samba[0]["ports"] == [139, 445] and samba[0]["ip"] == META_IP
     text = pdf_text(pdf_report.build_latest_report())
     assert "ATT&CK coverage" in text and "ATT&amp;CK" not in text and "ATT&CK;" not in text
-    for section in ("Patch prioritization", "Remediation history",
-                    "Default credentials and TLS certificates", "Version unconfirmed"):
+    for section in ("Default credentials and TLS certificates", "Version unconfirmed",
+                    "All open findings", "What an attacker can do", "Findings in this report"):
         assert section in text, section
-    assert "139, 445" in text and "Block port" in text
+    for gone in ("Patch prioritization", "Remediation history"):    # FYP-1: no fix sections
+        assert gone not in text, gone
+    assert "139, 445" in text
 
 
 # ---- M12 same CVE from the matcher and from Nuclei on one port -----------------

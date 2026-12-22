@@ -132,6 +132,33 @@ def _os_from_services(services) -> tuple[str, int]:
     return "", 0
 
 
+def nmap_arguments(full_ports: bool = False, os_detect: bool = True,
+                   short_ports: bool = False) -> str:
+    """The nmap arguments of a port scan. short_ports=True writes the port list
+    as "<N ports>" (for the dashboard's "Tool in use")."""
+    if full_ports:
+        ports = "-p-"
+    elif short_ports:
+        ports = f"-p <{len(DEFAULT_PORTS.split(','))} common ports>"
+    else:
+        ports = f"-p {DEFAULT_PORTS}"
+    from common.netmode import is_nat
+    nat = is_nat()
+    # -sV service/version; -sS SYN; -O OS; -T4 lab-speed; -n no DNS
+    # NAT mode (Docker Desktop on Windows): -sT connect scan, no raw -O
+    scan_type = "-sT -Pn --unprivileged" if nat else "-sS"
+    args = (f"{scan_type} -sV {ports} -T4 -n --max-retries 2 "
+            f"--host-timeout {_host_timeout_seconds()}s")
+    if os_detect and not nat:
+        args += " -O --osscan-guess"
+    return args
+
+
+def command_preview(ip: str, full_ports: bool = False) -> str:
+    """The port-scan command as the dashboard shows it."""
+    return f"nmap {nmap_arguments(full_ports, short_ports=True)} {ip}"
+
+
 def scan_host(ip: str, mac: str | None = None, full_ports: bool = False,
               os_detect: bool = True) -> HostScan:
     """Service/version (+OS) scan of a single in-scope host."""
@@ -145,16 +172,7 @@ def scan_host(ip: str, mac: str | None = None, full_ports: bool = False,
         log_event("engine", "portscan.skip", ip, {"reason": "nmap missing", "error": str(e)[:200]})
         return result
 
-    ports = "-p-" if full_ports else f"-p {DEFAULT_PORTS}"
-    from common.netmode import is_nat
-    nat = is_nat()
-    # -sV service/version; -sS SYN; -O OS; -T4 lab-speed; -n no DNS
-    # NAT mode (Docker Desktop on Windows): -sT connect scan, no raw -O
-    scan_type = "-sT -Pn --unprivileged" if nat else "-sS"
-    args = (f"{scan_type} -sV {ports} -T4 -n --max-retries 2 "
-            f"--host-timeout {_host_timeout_seconds()}s")
-    if os_detect and not nat:
-        args += " -O --osscan-guess"
+    args = nmap_arguments(full_ports, os_detect)
 
     slog.send(f"port scan started: {ip}", slog.INFO)
     try:

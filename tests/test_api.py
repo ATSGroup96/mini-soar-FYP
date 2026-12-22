@@ -359,3 +359,46 @@ def test_target_check(api, supa, analyst, viewer, monkeypatch):
 
 def test_health_stays_public(api):
     assert api.get("/health").status_code == 200
+
+
+def test_scan_status_shows_live_progress(api, viewer, analyst, monkeypatch):
+    import threading
+    from scanner import progress
+    gate, inside = threading.Event(), threading.Event()
+    assert api.get("/scan/status", headers=viewer["h"]).json()["progress"] is None
+
+    def fake(targets=None, full_ports=False):
+        progress.start("192.168.56.0/24")
+        progress.step("match", "intel/match.py")
+        progress.event("Port 21: 6 findings, highest risk 79.0", "high")
+        inside.set()
+        gate.wait(5)
+        progress.finish("done")
+        return {"meta": {"host_count": 1}, "uplink": {}}
+    monkeypatch.setattr(engine, "run_scan", fake)
+    api.post("/scan", headers=analyst["h"], json={})
+    assert inside.wait(5)
+    p = api.get("/scan/status", headers=viewer["h"]).json()["progress"]
+    assert (p["state"], p["step"], p["step_name"], p["tool"]) == \
+        ("running", 3, "Match and score", "intel/match.py")
+    assert p["events"][-1]["text"] == "Port 21: 6 findings, highest risk 79.0"
+    gate.set()
+    s = wait_scan(api, viewer["h"])
+    assert s["state"] == "done" and s["progress"]["state"] == "done"
+    assert api.get("/scan/status").status_code == 401          # needs a login
+
+
+def test_alerts_mark_read_and_new(api, supa, viewer):
+    a = supa.add("notifications", level="high", title="Unknown device", body="x")
+    b = supa.add("notifications", level="high", title="Watchlisted CVE found", body="y")
+    assert api.post("/notifications/read", json={"all": True}).status_code == 401
+    assert api.post("/notifications/read", headers=viewer["h"], json={}).status_code == 400
+    r = api.post("/notifications/read", headers=viewer["h"], json={"ids": [a["id"]]}).json()
+    assert r == {"updated": 1}
+    assert [n["read"] for n in supa.rows("notifications")] == [True, False]
+    r = api.post("/notifications/read", headers=viewer["h"], json={"all": True}).json()
+    assert r == {"updated": 1} and all(n["read"] for n in supa.rows("notifications"))
+    r = api.post("/notifications/read", headers=viewer["h"],
+                 json={"ids": [b["id"]], "read": False}).json()
+    assert r == {"updated": 1}
+    assert [n["read"] for n in supa.rows("notifications")] == [True, False]

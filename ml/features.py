@@ -28,32 +28,29 @@ WATCHLIST_REASON = "on CVE watchlist"
 
 # human-readable explanations keyed by feature, used in the explainable output
 FEATURE_EXPLANATION = {
-    "cvss": "CVSS base severity",
-    "exploit_likelihood": "Chance of real attack (exploit model / EPSS)",
-    "in_kev": "Listed on CISA Known-Exploited (KEV)",
-    "has_default_cred": "Service still uses a default credential",
-    "internet_facing": "Reachable from outside the lab segment",
-    "service_criticality": "Sensitivity of the exposed service",
+    "cvss": "How severe it is (CVSS)",
+    "exploit_likelihood": "Chance of attack (our model and EPSS)",
+    "in_kev": "Already used in real attacks (CISA KEV)",
+    "has_default_cred": "Default login accepted on this service",
+    "internet_facing": "Reachable from outside the lab",
+    "service_criticality": "How important this service is",
     "version_confirmed": "Vulnerable version confirmed",
-    "asset_exposure": "Overall open-port exposure of the host",
-    "rogue_asset": "Unauthorized / rogue device",
+    "asset_exposure": "Open ports on this machine",
+    "rogue_asset": "Unknown device, not approved yet",
 }
-# wording for a yes/no feature that is "no" on this finding: its contribution
-# is then usually negative, and "Vulnerable version confirmed (-12)" read as if
-# the version WAS confirmed
+# wording for a yes/no feature that is "no" on this finding (a feature that is
+# "no" adds 0 points and is not listed, except the version discount)
 FEATURE_EXPLANATION_ABSENT = {
-    "in_kev": "Not on CISA KEV",
-    "has_default_cred": "No default credential on this service",
-    "internet_facing": "Not reachable from outside the lab segment",
-    "version_confirmed": "Vulnerable version NOT confirmed",
-    "rogue_asset": "Known (authorized) device",
+    "in_kev": "Not on the CISA KEV list",
+    "has_default_cred": "No default login on this service",
+    "internet_facing": "Not reachable from outside the lab",
+    "version_confirmed": "Version not confirmed: score x 0.75",
+    "rogue_asset": "Known (approved) device",
 }
 
 
 def explain(name: str, value: float) -> str:
     """Plain-language reason for one feature, worded for its actual value."""
-    if name == "exploit_likelihood":
-        return f"{FEATURE_EXPLANATION[name]}: {100 * value:.0f}% of the top level"
     if name in FEATURE_EXPLANATION_ABSENT and value < 0.5:
         return FEATURE_EXPLANATION_ABSENT[name]
     return FEATURE_EXPLANATION.get(name, name)

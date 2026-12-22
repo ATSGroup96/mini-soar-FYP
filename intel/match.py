@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from common.db import get_intel_db, get_service_client
 from ml.features import WATCHLIST_REASON
 
+from .impact import cve_impact
+
 
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
@@ -172,6 +174,8 @@ class VulnMatch:
     product: str
     version: str
     confidence: str = "version-confirmed"
+    impact: str = ""            # what an attacker can do (intel/impact.py)
+    evidence: str = ""          # what nmap saw (filled in by match_host)
     on_watchlist: bool = False
     ml_risk_score: float | None = None
     ml_reasons: list = field(default_factory=list)
@@ -247,6 +251,7 @@ def match_service(conn, product: str, version: str, port: int,
             description=r["description"] or "", port=port,
             product=product, version=version,
             confidence=("version-confirmed" if confirmed else "version-unconfirmed"),
+            impact=cve_impact(r["description"], r["cvss_vector"]),
         ))
     # de-dupe by cve_id keeping confirmed over unconfirmed
     best: dict[str, VulnMatch] = {}
@@ -287,6 +292,24 @@ def service_identity(svc: dict) -> tuple[str, str]:
     return product, version
 
 
+def evidence(svc: dict, m: VulnMatch) -> str:
+    """The proof of a CVE match: what nmap saw on the port, and how sure the
+    version match is."""
+    soft = " ".join(str(x) for x in (svc.get("product"), svc.get("version")) if x)
+    seen = " ".join(str(x) for x in (f"{svc.get('port')}/{svc.get('protocol') or 'tcp'}", "open",
+                                     svc.get("service_name"), soft) if x)
+    if m.confidence == "version-confirmed":
+        why = f"Version {m.version} is inside the range that NVD lists for {m.cve_id}."
+    elif m.version:
+        why = (f"Nmap saw version {m.version}, but it could not be confirmed that this "
+               f"version is affected by {m.cve_id}. Check the machine before fixing.")
+    else:
+        why = (f"Nmap did not report a version, so {m.cve_id} is only a possible match. "
+               f"Check the machine before fixing.")
+    cpe = f"\nCPE: {svc['cpe']}" if svc.get("cpe") else ""
+    return f"Nmap saw: {seen}\n{why}{cpe}"[:1000]
+
+
 def match_host(host_result: dict) -> list[dict]:
     """Match every service on a host; returns a list of vuln dicts."""
     conn = get_intel_db()
@@ -298,6 +321,7 @@ def match_host(host_result: dict) -> list[dict]:
             seen = {o["cve_id"] for o in out if o.get("port") == svc.get("port")}
             for m in match_service(conn, product, version, svc.get("port"), watch):
                 if m.cve_id not in seen:
+                    m.evidence = evidence(svc, m)
                     out.append(vars(m))
     finally:
         conn.close()

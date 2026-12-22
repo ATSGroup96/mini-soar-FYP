@@ -556,6 +556,8 @@ def _vuln_row(asset_id: str, service_id, v: dict) -> dict:
         "source": v.get("source") or "cve", "finding_key": finding_id(v),
         "title": v.get("title") or v.get("cve_id"),
         "evidence": (v.get("evidence") or "")[:1000] or None,
+        # what an attacker can do (migration 008; left out on an older database)
+        "impact": (v.get("impact") or "")[:300] or None,
         # status is left alone on re-scan so analyst decisions
         # (accepted / false_positive) survive; new rows default to 'open'
     }
@@ -569,11 +571,40 @@ def _chunks(rows: list, n: int = BULK):
         yield rows[i:i + n]
 
 
+# columns added after the first release: (table, column) -> (present?, when checked)
+_COLUMNS: dict = {}
+
+
+def _has_column(client, table: str, column: str) -> bool:
+    """Does the database have this column yet? (migration 008 added
+    vulnerabilities.impact). A yes is remembered; a no is checked again after a
+    minute, so running the migration needs no restart."""
+    import time
+    key = (id(client), table, column)
+    known = _COLUMNS.get(key)
+    if known and (known[0] or time.monotonic() - known[1] < 60):
+        return known[0]
+    try:
+        client.table(table).select(column).limit(1).execute()
+        ok = True
+    except Exception:
+        ok = False
+    _COLUMNS[key] = (ok, time.monotonic())
+    return ok
+
+
+def _without(rows: list[dict], column: str) -> list[dict]:
+    return [{k: v for k, v in r.items() if k != column} for r in rows]
+
+
 def _write_vulns(client, updates: list[dict], inserts: list[dict]) -> None:
     """Write findings in bulk: existing rows (they carry their id) by upsert on
     id, new rows by one insert per chunk. If a bulk request fails (an older
     database, one duplicate row), that chunk is written row by row instead, so
     nothing is lost because of one bad row."""
+    if (updates or inserts) and not _has_column(client, "vulnerabilities", "impact"):
+        # database before migration 008: everything else is still written in bulk
+        updates, inserts = _without(updates, "impact"), _without(inserts, "impact")
     for chunk in _chunks(updates):
         try:
             client.table("vulnerabilities").upsert(chunk, on_conflict="id").execute()
@@ -603,6 +634,12 @@ def _write_one_vuln(client, row: dict):
     try:
         return write(row)
     except Exception:
+        if "impact" in row:             # database before migration 008
+            row.pop("impact")
+            try:
+                return write(row)
+            except Exception:
+                pass
         # database before migration 006 (no source / finding_key / title / evidence)
         # or before v2 (no confidence): only CVE findings can be stored there
         for k in ("source", "finding_key", "title", "evidence", "confidence"):

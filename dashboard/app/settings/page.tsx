@@ -1,140 +1,113 @@
 "use client";
+// Settings: is every part of the scanner working, which network it may touch,
+// and who can use the dashboard.
 import { useEffect, useState } from "react";
-import Topbar from "@/components/Topbar";
-import ConfigNotice from "@/components/ConfigNotice";
+import { Socket } from "@/components/PortPanel";
 import { useTable } from "@/lib/useData";
 import { api } from "@/lib/api";
-import { Empty, Section, Badge, Note } from "@/lib/ui";
-import { Network, Activity, CheckCircle2, AlertTriangle, MinusCircle, Users } from "lucide-react";
+import { fmtDate } from "@/lib/risk";
 
-function StatusRow({ state, label, children }: { state: "ok" | "warn" | "off"; label: string; children: React.ReactNode }) {
-  const icon = state === "ok" ? <CheckCircle2 size={17} className="text-low" />
-    : state === "warn" ? <AlertTriangle size={17} className="text-high" />
-    : <MinusCircle size={17} className="text-muted" />;
+const OK = "#3E9E78";
+const BAD = "#FF5A3C";
+const ROLE: Record<string, string> = { admin: "Admin", analyst: "Analyst", viewer: "Viewer" };
+
+function Part({ ok, name, state, children }: { ok: boolean; name: string; state: string; children: React.ReactNode }) {
   return (
-    <li className="flex gap-3 py-3">
-      <span className="mt-0.5 shrink-0">{icon}</span>
-      <div className="min-w-0">
-        <div className="text-sm font-semibold">{label}</div>
-        <div className="text-sm text-muted mt-0.5">{children}</div>
-      </div>
+    <li style={{ display: "flex", gap: 14, alignItems: "flex-start", padding: "13px 0", borderBottom: "1px solid var(--ln)" }}>
+      <span style={{ marginTop: 2 }}><Socket size={30} fill={ok ? OK : BAD} line="#17252B" pin="#17252B" /></span>
+      <div><b style={{ fontWeight: 600, fontSize: 18 }}>{name}: {state}</b><br />{children}</div>
     </li>
   );
 }
 
-// What the scores and CVE matches rest on right now (from the API /status).
-function EngineCard() {
-  const [h, setH] = useState<any>(null);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    api.status().then(setH).catch((e: any) => setErr(e.message));
-  }, []);
+function Line({ a, children }: { a: string; children: React.ReactNode }) {
   return (
-    <Section title={<span className="inline-flex items-center gap-2"><Activity size={16} className="text-accent-ink" /> Engine status</span>}
-      sub="What the risk scores and CVE matches are based on right now.">
-      {err && <Note tone="critical" title="The engine is not reachable">{err}</Note>}
-      {!h && !err && <div className="text-sm text-muted">Checking…</div>}
-      {h && (
-        <ul className="divide-y divide-edge -my-3">
-          <StatusRow state={h.model?.trained ? "ok" : "warn"} label="Risk scoring">
-            {h.model?.trained
-              ? <>Exploit model trained on real data (NVD, EPSS, CISA KEV), blended with EPSS
-                  {h.model.metrics?.blend_w != null && ` (model share ${Math.round(h.model.metrics.blend_w * 100)}%)`}.
-                  {h.model.metrics?.test_pr_auc != null && ` Test PR-AUC ${Number(h.model.metrics.test_pr_auc).toFixed(4)}.`}</>
-              : <>EPSS only: the exploit model is not available{h.model?.torch_installed === false ? " (PyTorch not installed)" : ""}.</>}
-          </StatusRow>
-          <StatusRow state={h.intel?.cves && h.intel?.kev && h.intel?.epss && !h.intel?.stale ? "ok" : "warn"} label="CVE database">
-            {h.intel?.cves ?? 0} CVEs, {h.intel?.kev ?? 0} on CISA KEV, {h.intel?.epss ?? 0} EPSS scores.
-            {!(h.intel?.cves && h.intel?.kev && h.intel?.epss) && <> Run <code className="ident">run.bat update</code> to download them.</>}
-            {h.intel?.stale && (
-              <div className="text-high mt-1">
-                {(h.intel.stale_feeds || []).map((f: string) => f.toUpperCase()).join(" and ")} not updated in the last{" "}
-                {h.intel.stale_after_days ?? 7} days (KEV {fmtDay(h.intel.last_sync?.kev)}, EPSS {fmtDay(h.intel.last_sync?.epss)}).
-                Run <code className="ident">run.bat update</code> so exploit data is current.
-              </div>
-            )}
-          </StatusRow>
-          <StatusRow state={h.tools?.nuclei && h.tools?.netexec ? "ok" : "warn"} label="Scan tools">
-            Nuclei {h.tools?.nuclei ? "ready" : "not installed"}, NetExec {h.tools?.netexec ? "ready" : "not installed"}.
-            {!(h.tools?.nuclei && h.tools?.netexec) && <> Run <code className="ident">run.bat update</code> to install them.</>}
-          </StatusRow>
-          <StatusRow state={h.cloud ? "ok" : "warn"} label="Cloud database">
-            {h.cloud ? "Connected." : "Not connected."}
-          </StatusRow>
-        </ul>
-      )}
-    </Section>
-  );
-}
-
-function fmtDay(iso?: string) {
-  return iso ? new Date(iso).toLocaleDateString() : "never";
-}
-
-// FYP-1: the allow-list is shown here, read-only. It is set in .env on the engine
-// (AUTHORIZED_LAB_ONLY + allowed ranges); every scan is checked against it.
-function ScopeCard() {
-  const [cur, setCur] = useState<any>(null);
-  const [msg, setMsg] = useState("");
-  useEffect(() => {
-    api.getScope().then(setCur).catch((e: any) => setMsg(`Engine not reachable: ${e.message}`));
-  }, []);
-
-  return (
-    <Section title={<span className="inline-flex items-center gap-2"><Network size={16} className="text-accent-ink" /> Network scope (allow-list)</span>}
-      sub="Scans only ever touch these ranges. Set on the engine (.env); shown here read-only.">
-      {cur && (
-        <div className={`rounded-ctl border px-4 py-3 text-sm space-y-1 ${cur.authorized ? "border-low/30 bg-low/[0.06]" : "border-critical/30 bg-critical/[0.06]"}`}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted">In force now:</span>
-            <span className="ident font-semibold">{cur.allowed_ranges.join(", ") || "none"}</span>
-            {cur.authorized ? <Badge tone="low">Authorized</Badge> : <Badge tone="critical">Not authorized: scans blocked</Badge>}
-          </div>
-          <div><span className="text-muted">Never touched:</span> <span className="ident">{cur.deny_hosts.join(", ") || "-"}</span></div>
-          {cur.note && <div><span className="text-muted">Authorization:</span> {cur.note}</div>}
-          {!cur.env_master_switch && <div className="text-critical font-medium">AUTHORIZED_LAB_ONLY is not true in .env, so nothing can run.</div>}
-        </div>
-      )}
-      {msg && <div className="text-sm text-critical" role="status">{msg}</div>}
-    </Section>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 20px", padding: "11px 0", borderBottom: "1px solid var(--ln)" }}>
+      <dt style={{ flex: "0 0 130px", fontWeight: 600 }}>{a}</dt><dd style={{ flex: "1 1 260px", margin: 0 }}>{children}</dd>
+    </div>
   );
 }
 
 export default function SettingsPage() {
-  const profiles = useTable<any>("profiles", { realtime: false });
-  const ROLE_TONE: Record<string, "accent" | "info" | "neutral"> = { admin: "accent", analyst: "info", viewer: "neutral" };
+  const profiles = useTable<{ id: string; email: string; role: string }>("profiles", { realtime: false });
+  const [st, setSt] = useState<any>(null);
+  const [scope, setScope] = useState<any>(null);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    api.status().then(setSt).catch((e) => setErr(e.message));
+    api.getScope().then(setScope).catch((e) => setErr(e.message));
+  }, []);
+
+  const model = st?.model;
+  const intel = st?.intel;
+  const w = model?.metrics?.blend_w;
+  const intelOk = Boolean(intel?.cves && intel?.kev && intel?.epss && !intel?.stale);
+  const allOk = st && model?.trained && intelOk && st.tools?.nuclei && st.tools?.netexec && st.cloud && scope?.authorized;
 
   return (
-    <div>
-      <Topbar title="Settings" />
-      <div className="p-4 sm:p-6 space-y-5 max-w-4xl">
-        <ConfigNotice />
-
-        <EngineCard />
-
-        <ScopeCard />
-
-        <Section flush title={<span className="inline-flex items-center gap-2"><Users size={16} className="text-accent-ink" /> Users and roles</span>}
-          sub="Viewer can look, analyst and admin can run scans. Users are added in Supabase.">
-          {profiles.rows.length ? (
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th className="th">Email</th><th className="th">Role</th></tr></thead>
-                <tbody>
-                  {profiles.rows.map((p) => (
-                    <tr key={p.id} className="row-hover">
-                      <td className="td text-sm">{p.email}</td>
-                      <td className="td"><Badge tone={ROLE_TONE[p.role] || "neutral"}>{p.role}</Badge></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <Empty msg="No users visible" hint="A viewer only sees their own account." />
+    <>
+      <h1 className="h1">{err ? "The scanner is not reachable" : !st ? "Checking the scanner" : allOk ? "Everything is ready for a scan" : "Something needs attention"}</h1>
+      <p className="lede">{err ? `Start Mini-SOAR with run.bat, then reload this page. (${err})` : "The parts of the scanner, the network it may touch, and who can use it."}</p>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "30px 60px", alignItems: "flex-start" }}>
+        <section style={{ flex: "1.15 1 520px", minWidth: 0 }}>
+          <h2 className="h2">Parts of the scanner</h2>
+          {st && (
+            <ul style={{ margin: "8px 0 0", padding: 0, listStyle: "none", borderTop: "2px solid var(--st)" }}>
+              <Part ok={Boolean(model?.trained)} name="ML model" state={model?.trained ? "ready" : "not in use"}>
+                {model?.trained
+                  ? `Trained by us on real attack data (NVD, EPSS, CISA KEV).${w != null ? ` It decides ${Math.round(w * 100)}% of the chance of attack, and the public EPSS score decides ${100 - Math.round(w * 100)}%.` : ""}`
+                  : `The chance of attack comes from EPSS only${model?.torch_installed === false ? ", because PyTorch is not installed" : ""}. Run run.bat update.`}
+              </Part>
+              <Part ok={intelOk} name="CVE database" state={intelOk ? "up to date" : intel?.cves ? "old" : "empty"}>
+                {`${(intel?.cves ?? 0).toLocaleString("en")} CVEs for the software in our lab, ${(intel?.kev ?? 0).toLocaleString("en")} known attacked CVEs (KEV) and ${(intel?.epss ?? 0).toLocaleString("en")} EPSS scores.`}
+                {intel?.last_sync?.epss && ` Updated ${fmtDate(intel.last_sync.epss)}.`}
+                {!intelOk && " Run run.bat update to download the latest data."}
+              </Part>
+              <Part ok={Boolean(st.tools?.nuclei)} name="Nuclei" state={st.tools?.nuclei ? "ready" : "not installed"}>
+                Looks for default logins, weak set-ups and open admin pages.{!st.tools?.nuclei && " Run run.bat update to install it."}
+              </Part>
+              <Part ok={Boolean(st.tools?.netexec)} name="NetExec" state={st.tools?.netexec ? "ready" : "not installed"}>
+                Checks Windows-style file sharing (SMB), read only.{!st.tools?.netexec && " Run run.bat update to install it."}
+              </Part>
+              <Part ok={Boolean(st.cloud)} name="Online database" state={st.cloud ? "connected" : "not connected"}>
+                {st.cloud ? "Supabase keeps the results and the user accounts." : "Check the Supabase keys in .env and the internet connection."}
+              </Part>
+            </ul>
           )}
-        </Section>
+        </section>
+        <div style={{ flex: "1 1 440px", minWidth: 0 }}>
+          <section>
+            <h2 className="h2">Allowed network</h2>
+            {scope && (
+              <dl style={{ margin: "8px 0 0", borderTop: "2px solid var(--st)" }}>
+                <Line a="May scan">{(scope.allowed_ranges || []).join(", ") || "nothing"}</Line>
+                <Line a="Never scans">{(scope.deny_hosts || []).join(", ") || "no address"}</Line>
+                <Line a="Permission">{scope.authorized ? "Given. Without it, no scan can start." : "Not given, so no scan can start."}
+                  {scope.env_master_switch === false && " AUTHORIZED_LAB_ONLY is not true in .env."}</Line>
+              </dl>
+            )}
+            <p style={{ margin: "8px 0 0" }}>
+              {st?.scope_source === "dashboard"
+                ? "These rules are kept in the online database (SCOPE_SOURCE=dashboard in .env)."
+                : "These rules are set in the .env file on the scanner PC, so nobody can change them from this page."}
+            </p>
+          </section>
+          <section style={{ marginTop: 28 }}>
+            <h2 className="h2">Users</h2>
+            <table className="tbl" style={{ marginTop: 8 }}>
+              <thead><tr><th scope="col" style={{ width: "62%" }}>Email</th><th scope="col">Role</th></tr></thead>
+              <tbody>
+                {profiles.rows.map((p) => <tr key={p.id}><td>{p.email}</td><td>{ROLE[p.role] || p.role}</td></tr>)}
+              </tbody>
+            </table>
+            <p style={{ margin: "10px 0 0" }}>
+              <b style={{ fontWeight: 600 }}>Viewer</b> can look. <b style={{ fontWeight: 600 }}>Analyst</b> can also run scans.{" "}
+              <b style={{ fontWeight: 600 }}>Admin</b> can also approve devices and sees every user. New users are added in Supabase.
+            </p>
+          </section>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

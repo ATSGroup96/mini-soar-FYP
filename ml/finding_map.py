@@ -125,6 +125,9 @@ def to_vuln(f: dict, conn=None, watch: set | None = None) -> dict:
             from .features import WATCHLIST_REASON
             v["on_watchlist"] = True
             v["ml_reasons"].append(WATCHLIST_REASON)
+    from intel.impact import impact
+    v["impact"] = impact({**v, "tags": f.get("tags") or [],
+                          "default_login": f.get("default_login")})
     return v
 
 

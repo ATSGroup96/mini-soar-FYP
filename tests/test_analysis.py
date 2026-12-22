@@ -67,3 +67,20 @@ def test_report_counts_only_open_findings(supa, host):
     supa.rows("vulnerabilities")[0]["status"] = "remediated"
     data = pdf_report._gather()
     assert len(data["vulns"]) == 1
+
+
+def test_report_lists_every_open_finding_with_both_totals(supa, host):
+    """Before: only the 30 highest risks. Now the 30 first, then every finding,
+    and both totals (dashboard: one per port; report: one per problem)."""
+    pytest.importorskip("reportlab")
+    from scanner import uplink
+    many = dict(host)
+    many["vulnerabilities"] = [dict(host["vulnerabilities"][1], cve_id=f"CVE-2099-{1000 + i}")
+                               for i in range(40)] + host["vulnerabilities"]
+    uplink.push_scan({"scope": "lab", "summary": {}}, [score_host(many)])
+    text = pdf_text(pdf_report.build_latest_report())
+    for i in range(40):
+        assert f"CVE-2099-{1000 + i}" in text                 # all 42, not only 30
+    assert "All open findings (42)" in text
+    assert "Findings on the dashboard" in text and "Findings in this report" in text
+    assert "The first 30 findings: those used in real attacks first" in text

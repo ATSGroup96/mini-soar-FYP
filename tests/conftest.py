@@ -96,6 +96,8 @@ def isolated(tmp_path, monkeypatch):
     for k, v in TEST_ENV.items():
         monkeypatch.setenv(k, v)
     monkeypatch.chdir(tmp_path)
+    from scanner import progress            # no live progress left over from another test
+    progress.reset_for_tests()
 
     # --- 2. the real Supabase client can never be created ---------------------
     from common import db, scope_store

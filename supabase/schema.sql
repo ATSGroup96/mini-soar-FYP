@@ -603,3 +603,10 @@ exception when duplicate_object then null; end $$;
 alter table public.asset_changes drop constraint if exists asset_changes_kind_check;
 alter table public.asset_changes add constraint asset_changes_kind_check
   check (kind in ('new_asset','port_opened','port_closed','version_changed','mac_changed'));
+
+-- =============================================================================
+-- migration 008: "what an attacker can do", one short line per finding
+-- (intel/impact.py). Until it is run the engine still saves every finding,
+-- only without this line. Safe to re-run.
+-- =============================================================================
+alter table public.vulnerabilities add column if not exists impact text;

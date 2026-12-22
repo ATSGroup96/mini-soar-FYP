@@ -1,11 +1,11 @@
 """
 PDF security assessment report (reportlab).
 
-Pulls the current state from Supabase (assets, vulns, tickets, remediations),
-computes the security grade, lists prioritized findings (one row per host +
-CVE, with every port), default credentials and certificate problems, the patch
-prioritization ranking (ours vs the paper's baseline, prediction accuracy), the
-remediation history, and a MITRE ATT&CK technique mapping. Falls back to whatever data is available offline.
+Pulls the current state from Supabase (machines, open findings, services, TLS
+certificates) and writes: a summary with the grade, the machines, the 30
+highest risks, default logins and certificate problems, a MITRE ATT&CK mapping
+and, at the end, every open finding. One row per machine + CVE (or tool
+check), with every port it was seen on. FYP-1 build: no fix sections.
 
   python -m reports.pdf_report          # writes reports/out/mini-soar-report.pdf
 """
@@ -94,6 +94,7 @@ def group_findings(data: dict) -> list[dict]:
                 "epss": v.get("epss_score") or 0, "kev": bool(v.get("in_kev")),
                 "ml": float(v.get("ml_risk_score") or 0),
                 "confirmed": v.get("confidence") != "version-unconfirmed",
+                "impact": v.get("impact") or _impact(v),
             }
         if port:
             g["ports"].add(int(port))
@@ -105,16 +106,13 @@ def group_findings(data: dict) -> list[dict]:
     return out
 
 
-def _prioritization() -> dict | None:
-    """Patch prioritization overview (same numbers as the dashboard), or None."""
-    client = get_service_client()
-    if not client:
-        return None
+def _impact(v: dict) -> str:
+    """The attacker line for a row saved before migration 008."""
     try:
-        from soar import prioritization_store
-        return prioritization_store.overview(client)
+        from intel.impact import impact
+        return impact(v)
     except Exception:
-        return None
+        return ""
 
 
 def build_latest_report() -> str:
@@ -154,27 +152,25 @@ def build_latest_report() -> str:
         story.append(t)
         story.append(Spacer(1, 6 * mm))
 
-    story.append(Paragraph("Mini-SOAR — Security Assessment Report", h1))
+    story.append(Paragraph("Mini-SOAR: Security Assessment Report", h1))
     story.append(Paragraph(
-        f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} · "
-        f"Lab environment · Authorized scope only", styles["Normal"]))
+        f"Made on {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}. "
+        f"Lab network, allowed addresses only.", styles["Normal"]))
     story.append(Spacer(1, 8 * mm))
 
     # ---- 1. summary ------------------------------------------------------------
     story.append(Paragraph("Executive summary", styles["Heading2"]))
     summary = [
-        ["Security grade", grade, "Avg risk", f"{net_score:.0f}/100"],
-        ["Assets", str(len(assets)),
-         "Rogue devices", str(sum(1 for a in assets if a.get("is_rogue")))],
-        ["Open findings (distinct)", str(len(findings)),
-         "On CISA KEV", str(len(kev))],
+        ["Average risk of all machines", f"{net_score:.0f} of 100, grade {grade}",
+         "Machines", str(len(assets))],
+        ["Unknown devices", str(sum(1 for a in assets if a.get("is_rogue"))),
+         "Used in real attacks (CISA KEV)", str(len(kev))],
+        ["Findings on the dashboard", str(len(data["vulns"])),
+         "Findings in this report", str(len(findings))],
         ["Version confirmed", str(len(findings) - len(unconfirmed)),
          "Version unconfirmed", str(len(unconfirmed))],
-        ["Open tickets",
-         str(sum(1 for t in data["tickets"] if t.get("status") not in ("resolved", "rejected"))),
-         "Remediations", str(len(data["remediations"]))],
     ]
-    t = Table(summary, colWidths=[38 * mm, 30 * mm, 38 * mm, 30 * mm])
+    t = Table(summary, colWidths=[44 * mm, 34 * mm, 50 * mm, 24 * mm])
     t.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
         ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#eef2ff")),
@@ -183,14 +179,17 @@ def build_latest_report() -> str:
     ]))
     story.append(t)
     story.append(Paragraph(
-        "A finding seen on several ports of one host (e.g. Samba on 139 and 445) is counted once. "
+        "Security grade: A below 20, B below 40, C below 60, D below 80, F from 80. "
+        "The dashboard lists a finding once for every port; this report counts the same "
+        "problem on several ports of one machine once (e.g. Samba on 139 and 445), so its "
+        "total is lower. "
         "\"Unconfirmed\" means the CVE applies to the product but nmap could not pin the exact "
         "version: check the host before acting on it.", small))
     story.append(Spacer(1, 6 * mm))
 
     # ---- 2. assets ---------------------------------------------------------------
-    story.append(Paragraph("Assets", styles["Heading2"]))
-    arows = [["IP address", "Operating system", "Grade", "Risk", "Rogue"]]
+    story.append(Paragraph("Machines", styles["Heading2"]))
+    arows = [["IP address", "Operating system", "Grade", "Risk", "Unknown"]]
     for a in sorted(assets, key=lambda x: x.get("risk_score") or 0, reverse=True)[:40]:
         arows.append([str(a.get("ip") or "-"), (a.get("os_guess") or "-")[:38],
                       a.get("risk_grade") or "-", f"{a.get('risk_score') or 0:.0f}",
@@ -200,7 +199,7 @@ def build_latest_report() -> str:
     table(arows, [32, 62, 16, 16, 16], "#0f766e")
 
     # ---- 3. findings ---------------------------------------------------------------
-    story.append(Paragraph("Prioritized findings (KEV / EPSS / ML)", styles["Heading2"]))
+    story.append(Paragraph("Fix these first", styles["Heading2"]))
     by_source: dict = {}
     for f in findings:
         by_source[f["source"]] = by_source.get(f["source"], 0) + 1
@@ -209,17 +208,21 @@ def build_latest_report() -> str:
         "Open findings by tool: " + ", ".join(
             f"{tool_name.get(k, k)} {n}" for k, n in sorted(by_source.items()))
         if by_source else "No open findings.", styles["Normal"]))
-    rows = [["Finding", "Host", "Ports", "Tool", "Version", "CVSS", "EPSS", "KEV", "ML"]]
+    rows = [["Finding", "What an attacker can do", "Machine", "Ports", "Version", "KEV", "EPSS",
+             "Risk"]]
     for f in findings[:30]:
         rows.append([
-            str(f["name"])[:34], f["ip"], ", ".join(map(str, f["ports"])) or "-",
-            f["source"], "confirmed" if f["confirmed"] else "unconfirmed",
-            str(f["cvss"] or "-"), f"{f['epss'] * 100:.1f}%",
-            "YES" if f["kev"] else "-", f"{f['ml']:.0f}",
+            Paragraph(str(f["name"])[:60], small), Paragraph(f["impact"] or "-", small), f["ip"],
+            Paragraph(", ".join(map(str, f["ports"])) or "-", small),
+            "confirmed" if f["confirmed"] else "unconfirmed",
+            "YES" if f["kev"] else "-", f"{f['epss'] * 100:.1f}%", f"{f['ml']:.1f}",
         ])
     if len(rows) == 1:
-        rows.append(["(no findings yet)"] + [""] * 8)
-    table(rows, [42, 24, 16, 13, 17, 10, 12, 9, 9])
+        rows.append(["(no findings yet)"] + [""] * 7)
+    story.append(Paragraph(
+        f"The first {min(30, len(findings))} findings: those used in real attacks first, then the "
+        f"highest risk. Every open finding is listed at the end.", small))
+    table(rows, [30, 52, 24, 14, 18, 9, 12, 11])
 
     # ---- 4. default credentials + certificates --------------------------------------
     story.append(Paragraph("Default credentials and TLS certificates", styles["Heading2"]))
@@ -242,50 +245,6 @@ def build_latest_report() -> str:
         crows.append(["-", "-", "-", "none found"])
     table(crows, [30, 14, 26, 90], "#b45309")
 
-    # ---- 5. patch prioritization ------------------------------------------------------
-    story.append(Paragraph("Patch prioritization (what to fix first)", styles["Heading2"]))
-    pr = _prioritization()
-    if pr and pr.get("ranking"):
-        prow = [["#", "Fix", "Host", "Risk drop", "Removes"]]
-        for r in pr["ranking"][:10]:
-            rem = r.get("removes") or {}
-            what = ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in rem.items() if n) or "-"
-            prow.append([str(r.get("rank")), str(r.get("label"))[:48], str(r.get("ip")),
-                         f"{r.get('drop', 0):.1f}", what[:40]])
-        table(prow, [8, 62, 26, 18, 46], "#0f766e")
-        cmp_ = pr.get("comparison") or {}
-        ours, base = cmp_.get("ours") or {}, cmp_.get("baseline") or {}
-        acc = pr.get("accuracy") or {}
-        story.append(Paragraph(
-            f"Our ranking puts {ours.get('dangerous_in_top_k', 0)} dangerous fixes in its top "
-            f"{cmp_.get('k', 5)} (first at rank {ours.get('first_dangerous_rank') or '-'}); the "
-            f"paper's baseline puts {base.get('dangerous_in_top_k', 0)} (first at rank "
-            f"{base.get('first_dangerous_rank') or '-'}). {cmp_.get('note', '')}", small))
-        story.append(Paragraph(
-            "Fix Impact Preview accuracy: " + (
-                f"{acc['matched']} of {acc['checked']} predictions matched the next scan "
-                f"({acc['accuracy_pct']}%, mean error {acc['mean_error']} risk points)."
-                if acc.get("checked") else "no fix has been checked by a re-scan yet."), small))
-    else:
-        story.append(Paragraph("No ranking available (no scan data in the cloud database).", small))
-    story.append(Spacer(1, 6 * mm))
-
-    # ---- 6. remediation history ------------------------------------------------------------
-    story.append(Paragraph("Remediation history", styles["Heading2"]))
-    rrows = [["When", "Action", "Target", "Status", "Verified"]]
-    rems = sorted(data["remediations"], key=lambda r: r.get("created_at") or "", reverse=True)
-    for r in rems[:15]:
-        params = r.get("action_params") or {}
-        what = r.get("action_type") or "-"
-        detail = params.get("port") or params.get("service") or params.get("username") or ""
-        rrows.append([(r.get("executed_at") or r.get("created_at") or "")[:16].replace("T", " "),
-                      f"{what} {detail}".strip()[:30], str(params.get("target_ip") or "-"),
-                      r.get("status") or "-",
-                      {True: "yes", False: "no"}.get(r.get("verified_fixed"), "-")])
-    if len(rrows) == 1:
-        rrows.append(["-", "no remediation yet", "-", "-", "-"])
-    table(rrows, [30, 50, 28, 28, 18], "#475569")
-
     # ---- 7. MITRE ATT&CK ------------------------------------------------------------------
     story.append(Paragraph("MITRE ATT&amp;CK coverage", styles["Heading2"]))
     mitre = map_all(_hosts_for_mitre(data))
@@ -295,6 +254,18 @@ def build_latest_report() -> str:
     if len(mrows) == 1:
         mrows.append(["-", "No techniques mapped yet", "-"])
     table(mrows, [25, 60, 55], "#7c3aed")
+    # ---- 6. every open finding --------------------------------------------------------
+    story.append(Paragraph(f"All open findings ({len(findings)})", styles["Heading2"]))
+    arows = [["Finding", "What an attacker can do", "Machine", "Ports", "Found by", "Risk"]]
+    tool_short = {"cve": "CVE match", "nuclei": "Nuclei", "netexec": "NetExec"}
+    for f in findings:
+        arows.append([Paragraph(str(f["name"])[:60], small), Paragraph(f["impact"] or "-", small),
+                      f["ip"], Paragraph(", ".join(map(str, f["ports"])) or "-", small),
+                      tool_short.get(f["source"], f["source"]), f"{f['ml']:.1f}"])
+    if len(arows) == 1:
+        arows.append(["(no findings yet)", "", "", "", "", ""])
+    table(arows, [34, 70, 24, 16, 18, 12], "#475569")
+
     story.append(Paragraph(
         "This report was produced by the Mini-SOAR platform against an authorized "
         "lab environment. All scanning and remediation were restricted to the "

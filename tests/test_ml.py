@@ -94,16 +94,20 @@ def test_reasons_are_exact_points():
     by = {r["feature"]: r["contribution"] for r in reasons}
     assert by == {"cvss": 39.2, "exploit_likelihood": 22.5, "in_kev": 20.0,
                   "service_criticality": 4.0, "asset_exposure": 0.8}
-    assert s == pytest.approx(sum(by.values()), abs=0.2)
-    assert reasons == sorted(reasons, key=lambda r: abs(r["contribution"]), reverse=True)
-    assert any("Chance of real attack" in r["why"] for r in reasons)
+    assert round(sum(by.values()), 1) == s                 # the lines add up to the score
+    assert [r["feature"] for r in reasons] == ["cvss", "exploit_likelihood", "in_kev",
+                                               "service_criticality", "asset_exposure"]
+    assert any("Chance of attack" in r["why"] for r in reasons)
 
 
 def test_unconfirmed_version_reason():
     s, reasons = risk_score.score_vector(vec(version_confirmed=0))
     vc = [r for r in reasons if r["feature"] == "version_confirmed"][0]
-    assert vc["why"] == "Vulnerable version NOT confirmed"
+    assert vc["why"] == "Version not confirmed: score x 0.75"
     assert vc["contribution"] == pytest.approx(-37.3 * 0.25, abs=0.1)
+    # the other terms are listed at their full points; the discount is taken off once
+    assert [r for r in reasons if r["feature"] == "cvss"][0]["contribution"] == 20.0
+    assert round(sum(r["contribution"] for r in reasons), 1) == s
 
 
 @pytest.mark.parametrize("value,grade", [(0, "A"), (19.9, "A"), (20, "B"), (39.9, "B"),
@@ -194,7 +198,8 @@ def test_confirmed_kev_is_lifted_into_the_top_band():
     assert s == 80.0                                       # raw 44.8 -> floor 80 (grade F)
     lift = [r for r in reasons if r["feature"] == "kev_band"][0]
     assert lift["contribution"] == pytest.approx(80.0 - 44.8, abs=0.1)
-    assert "Attacked in the wild" in lift["why"]
+    assert "raised to 80" in lift["why"]
+    assert round(sum(r["contribution"] for r in reasons), 1) == s
 
 
 def test_non_kev_is_kept_below_the_kev_band():
@@ -202,7 +207,8 @@ def test_non_kev_is_kept_below_the_kev_band():
                                              service_criticality=1, asset_exposure=1))
     assert s == 79.0                                       # raw 95 -> cap 79
     cap = [r for r in reasons if r["feature"] == "kev_band"][0]
-    assert cap["contribution"] < 0 and "below the KEV band" in cap["why"]
+    assert cap["contribution"] < 0 and "limited to 79" in cap["why"]
+    assert round(sum(r["contribution"] for r in reasons), 1) == s
 
 
 def test_unconfirmed_kev_gets_no_lift():
@@ -217,3 +223,56 @@ def test_any_confirmed_kev_outranks_any_non_kev():
                                              internet_facing=1, service_criticality=1,
                                              asset_exposure=1, rogue_asset=1))[0]
     assert worst_kev > best_other
+
+
+# ---- the breakdown always adds up --------------------------------------------------
+def test_breakdown_adds_up_for_every_kind_of_finding():
+    """Every line at its real points, the unconfirmed discount once, the KEV band
+    once: the rounded lines add up to the rounded score (before: the discount was
+    taken off twice, so an unconfirmed finding of 31.3 showed reasons of 20.8)."""
+    import itertools
+    import random
+    rnd = random.Random(7)
+    checked = 0
+    for kev, conf, cred, rogue, net in itertools.product((0, 1), repeat=5):
+        for _ in range(40):
+            v = vec(cvss=round(rnd.uniform(0, 10), 1), exploit_likelihood=rnd.random(),
+                    in_kev=kev, version_confirmed=conf, has_default_cred=cred,
+                    rogue_asset=rogue, internet_facing=net,
+                    service_criticality=rnd.random(), asset_exposure=rnd.random())
+            s, reasons = risk_score.score_vector(v)
+            assert s == round(risk_score.kev_band(risk_score.formula(v), bool(kev), bool(conf)), 1)
+            assert round(sum(r["contribution"] for r in reasons), 1) == s
+            assert all(r["contribution"] != 0 for r in reasons)
+            checked += 1
+    assert checked == 32 * 40
+
+
+def test_maximum_of_100_is_its_own_line():
+    s, reasons = risk_score.score_vector(vec(cvss=10, exploit_likelihood=1, in_kev=1,
+                                             has_default_cred=1, internet_facing=1,
+                                             service_criticality=1, asset_exposure=1,
+                                             rogue_asset=1))
+    assert s == 100.0
+    assert reasons[-1]["why"] == "Limited to the maximum of 100"
+    assert reasons[-1]["contribution"] == pytest.approx(-27.0)
+    assert round(sum(r["contribution"] for r in reasons), 1) == 100.0
+
+
+def test_unconfirmed_kev_line_says_why():
+    s, reasons = risk_score.score_vector(vec(cvss=10, exploit_likelihood=1, in_kev=1,
+                                             has_default_cred=1, version_confirmed=0))
+    assert s == 79.0
+    assert "not confirmed: limited to 79" in reasons[-1]["why"]
+
+
+def test_all_terms_are_listed_not_only_five():
+    s, reasons = risk_score.score_vector(vec(cvss=9.8, exploit_likelihood=1, in_kev=1,
+                                             has_default_cred=1, internet_facing=1,
+                                             service_criticality=0.9, asset_exposure=1,
+                                             rogue_asset=1, version_confirmed=0))
+    names = [r["feature"] for r in reasons]
+    assert names[:8] == ["cvss", "exploit_likelihood", "in_kev", "has_default_cred",
+                         "service_criticality", "internet_facing", "asset_exposure",
+                         "rogue_asset"]
+    assert "version_confirmed" in names

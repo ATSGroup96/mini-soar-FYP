@@ -55,6 +55,7 @@ class _Query:
     # ---- operations ---------------------------------------------------------
     def select(self, _cols: str = "*"):
         self._op = "select"
+        self._cols = _cols
         return self
 
     def insert(self, payload):
@@ -120,6 +121,17 @@ class _Query:
 
     def execute(self) -> _Result:
         self._db.calls.append((self._table, self._op))
+        missing = self._db.missing_columns.get(self._table, set())
+        if missing:                        # like PostgREST on an older database
+            asked = set()
+            if self._op == "select":
+                asked = {c.strip() for c in getattr(self, "_cols", "*").split(",")}
+            elif self._payload is not None:
+                for p in (self._payload if isinstance(self._payload, list) else [self._payload]):
+                    asked |= set(p)
+            if asked & missing:
+                raise RuntimeError(f"Could not find the '{sorted(asked & missing)[0]}' "
+                                   f"column of '{self._table}' in the schema cache")
         if self._table in self._db.fail_tables:
             raise RuntimeError(f"simulated Supabase failure on {self._table}")
         if isinstance(self._payload, list) and self._table in self._db.fail_bulk:
@@ -194,6 +206,7 @@ class FakeSupabase:
         self.fail_tables: set[str] = set()
         self.bulk_calls: list[tuple[str, str, int]] = []   # (table, op, rows) of list writes
         self.fail_bulk: set[str] = set()     # tables whose list writes fail (one-by-one works)
+        self.missing_columns: dict[str, set[str]] = {}   # an older database: table -> columns
 
     def table(self, name: str) -> _Query:
         return _Query(self, name)

@@ -1,292 +1,227 @@
 "use client";
-import { useState, useMemo, Fragment } from "react";
-import { Search, ChevronRight, Eye, X, Plus } from "lucide-react";
-import Topbar from "@/components/Topbar";
-import ConfigNotice from "@/components/ConfigNotice";
+// Vulnerabilities: every finding, highest risk first, with search and filters.
+// Choosing one shows what it is, the proof from the machine and its score. The
+// watchlist below makes an alert when a scan finds a chosen CVE.
+import { useEffect, useMemo, useState } from "react";
+import Breakdown from "@/components/Breakdown";
 import { useTable } from "@/lib/useData";
+import { api } from "@/lib/api";
 import { getSupabase } from "@/lib/supabaseClient";
-import { SeverityBadge, KevBadge, RiskBar, Empty, Badge, Section, Term, ipOnly } from "@/lib/ui";
+import {
+  type Asset, type Service, type Vuln, TOOL_NAME, badgeColor, findingName, gradeOf, ipOnly, isOpen, num,
+} from "@/lib/risk";
 
 const CVE_ID = /^CVE-\d{4}-\d{4,}$/i;
+const PAGE = 100;
 
-// CVE watchlist: CVEs the team wants an alert for the moment a scan finds them.
-function WatchlistCard({ rows, error, reload }: { rows: any[]; error: string | null; reload: () => void }) {
+function Watchlist({ found }: { found: Set<string> }) {
+  const watch = useTable<{ id: string; cve_id: string; note: string | null }>("cve_watchlist", { orderBy: "created_at" });
   const [cve, setCve] = useState("");
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState("");
-  const [busy, setBusy] = useState(false);
   const id = cve.trim().toUpperCase();
 
-  function explain(e: { code?: string; message: string }) {
-    if (e.code === "23505") return "That CVE is already on the watchlist.";
-    if (/row-level security/i.test(e.message)) return "Only analysts and admins can change the watchlist.";
-    return e.message;
-  }
+  const explain = (e: { code?: string; message: string }) =>
+    e.code === "23505" ? `${id} is already on the watchlist.` :
+    /row-level security/i.test(e.message) ? "Only an analyst or an admin can change the watchlist." : e.message;
 
-  async function add() {
-    const sb = getSupabase();
-    if (!sb || !CVE_ID.test(id)) return;
-    setBusy(true);
-    const { error: e } = await sb.from("cve_watchlist").insert({ cve_id: id, note: note.trim() || null });
-    setBusy(false);
-    if (e) { setMsg(explain(e)); return; }
-    setMsg(`${id} added. You get an alert when a scan finds it.`);
-    setCve(""); setNote("");
-    reload();
-  }
-
-  async function remove(rowId: string, cveId: string) {
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    if (!CVE_ID.test(id)) { setMsg("Write it like this: CVE-2017-7494"); return; }
     const sb = getSupabase();
     if (!sb) return;
-    const { error: e } = await sb.from("cve_watchlist").delete().eq("id", rowId);
-    setMsg(e ? explain(e) : `${cveId} removed.`);
-    reload();
+    const { error } = await sb.from("cve_watchlist").insert({ cve_id: id, note: note.trim() || null });
+    if (error) { setMsg(explain(error)); return; }
+    setMsg(`${id} added. You get an alert when a scan finds it.`);
+    setCve(""); setNote("");
+    watch.reload();
+  }
+  async function remove(rowId: string, cveId: string) {
+    const { error } = (await getSupabase()?.from("cve_watchlist").delete().eq("id", rowId)) || {};
+    setMsg(error ? explain(error) : `${cveId} removed.`);
+    watch.reload();
   }
 
   return (
-    <Section
-      title={<span className="inline-flex items-center gap-2"><Eye size={16} className="text-accent-ink" /> CVE watchlist</span>}
-      sub="Add a CVE you are worried about. When any scan finds it you get an alert, whatever its score.">
-      <form className="flex flex-wrap gap-2 items-end" onSubmit={(e) => { e.preventDefault(); add(); }}>
+    <section aria-label="Watchlist" style={{ marginTop: 30, paddingTop: 20, borderTop: "2px solid var(--st)", display: "flex", flexWrap: "wrap", gap: "18px 48px" }}>
+      <div style={{ flex: "1 1 380px" }}>
+        <h2 className="h2">Watchlist</h2>
+        <p style={{ margin: "6px 0 0", maxWidth: "52ch" }}>
+          Add a CVE you are worried about. When a scan finds it, you get an alert on the Alerts page, even if its risk is low.
+        </p>
+      </div>
+      <div style={{ flex: "1.6 1 560px", minWidth: 0 }}>
+        <form onSubmit={add} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "end" }}>
+          <div style={{ flex: "0 1 200px" }}><label className="lab" htmlFor="w">CVE number</label>
+            <input id="w" className="field" value={cve} onChange={(e) => setCve(e.target.value)} placeholder="CVE-2011-2523" /></div>
+          <div style={{ flex: "1 1 220px" }}><label className="lab" htmlFor="wn">Why it matters (optional)</label>
+            <input id="wn" className="field" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></div>
+          <button type="submit" className="btn2">Add</button>
+        </form>
+        <p role="status" style={{ margin: "6px 0", minHeight: 23 }}>{msg || watch.error || ""}</p>
+        <ul style={{ margin: 0, padding: 0, listStyle: "none" }}>
+          {watch.rows.map((w) => (
+            <li key={w.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 16px", borderTop: "1px solid var(--ln)" }}>
+              <b style={{ fontWeight: 600 }}>{w.cve_id}</b>
+              <span style={{ flex: "1 1 160px" }}>{w.note || ""}</span>
+              <span>{found.has(w.cve_id) ? "Found in the last scan" : "Not seen yet"}</span>
+              <button type="button" className="lbtn" aria-label={`Remove ${w.cve_id}`} onClick={() => remove(w.id, w.cve_id)}>Remove</button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+export default function VulnerabilitiesPage() {
+  const vulns = useTable<Vuln>("vulnerabilities", { orderBy: "ml_risk_score", limit: 50000 });
+  const assets = useTable<Asset>("assets");
+  const services = useTable<Service>("services", { limit: 20000 });
+  const [q, setQ] = useState("");
+  const [tool, setTool] = useState("all");
+  const [kevOnly, setKevOnly] = useState(false);
+  const [withFixed, setWithFixed] = useState(false);
+  const [limit, setLimit] = useState(PAGE);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [pdf, setPdf] = useState("");
+
+  useEffect(() => {
+    const s = new URLSearchParams(window.location.search).get("q");
+    if (s) setQ(s);
+  }, []);
+
+  const ipOf = useMemo(() => Object.fromEntries(assets.rows.map((a) => [a.id, ipOnly(a.ip)])), [assets.rows]);
+  const svcOf = useMemo(() => Object.fromEntries(services.rows.map((s) => [s.id, s])), [services.rows]);
+  const manyMachines = assets.rows.length > 1;
+  const open = vulns.rows.filter(isOpen);
+  const fixedCount = vulns.rows.length - open.length;
+  const counts = (src: string) => open.filter((v) => (v.source || "cve") === src).length;
+
+  const list = vulns.rows.filter((v) => {
+    if (!withFixed && !isOpen(v)) return false;
+    if (tool !== "all" && (v.source || "cve") !== tool) return false;
+    if (kevOnly && !v.in_kev) return false;
+    if (!q) return true;
+    const s = svcOf[v.service_id || ""];
+    const hay = [findingName(v), v.title, v.impact, v.description, s?.port, s?.product, s?.service_name, ipOf[v.asset_id]]
+      .join(" ").toLowerCase();
+    return hay.includes(q.trim().toLowerCase());
+  });
+  const shown = list.slice(0, limit);
+  const sel = list.find((v) => v.id === chosen) || list[0];
+  const selSvc = sel ? svcOf[sel.service_id || ""] : undefined;
+  const watchedFound = new Set(open.map((v) => v.cve_id || ""));
+
+  async function downloadPdf() {
+    setPdf("Making the report");
+    try { await api.downloadReport(); setPdf(""); }
+    catch (e: any) { setPdf(`The report could not be made: ${e.message}`); }
+  }
+
+  const where = (v: Vuln) => {
+    const s = svcOf[v.service_id || ""];
+    return { port: s?.port, soft: s ? [s.product, s.version].filter(Boolean).join(" ") || s.service_name || "" : "" };
+  };
+
+  return (
+    <>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 24px", alignItems: "end", justifyContent: "space-between" }}>
         <div>
-          <label className="label" htmlFor="wl-cve">CVE id</label>
-          <input id="wl-cve" className="input w-48 font-mono" placeholder="CVE-2011-2523"
-            value={cve} onChange={(e) => setCve(e.target.value)} />
+          <h1 className="h1">{open.length} finding{open.length === 1 ? "" : "s"}, highest risk first</h1>
+          <p className="lede">Choose a finding to see what it is, the proof, and how its score was calculated.</p>
         </div>
-        <div className="flex-1 min-w-[12rem]">
-          <label className="label" htmlFor="wl-note">Why it matters <span className="font-normal text-muted">(optional)</span></label>
-          <input id="wl-note" className="input w-full" placeholder="e.g. used in the latest ransomware campaign"
-            value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
+        <div style={{ marginBottom: 18 }}>
+          <button type="button" className="btn2" onClick={downloadPdf}>Download report (PDF)</button>
+          {pdf && <p role="status" className="mut" style={{ margin: "6px 0 0" }}>{pdf}</p>}
         </div>
-        <button type="submit" className="btn btn-primary" disabled={busy || !CVE_ID.test(id)}>
-          <Plus size={15} /> Add to watchlist
-        </button>
-      </form>
-      {cve && !CVE_ID.test(id) && <div className="hint">Format: CVE-year-number, e.g. CVE-2017-7494.</div>}
-      {msg && <div className="text-sm text-ink/80 mt-2" role="status">{msg}</div>}
-      {error && <div className="text-sm text-critical mt-2">{error}</div>}
-      {rows.length > 0 && (
-        <div className="flex flex-wrap gap-2 mt-4">
-          {rows.map((w) => (
-            <span key={w.id} className="inline-flex items-center gap-1 h-8 pl-3 pr-1 rounded-full border border-accent/30 bg-accent/10 text-sm"
-              title={w.note || ""}>
-              <span className="ident text-accent-ink font-medium">{w.cve_id}</span>
-              {w.note && <span className="text-xs text-muted ml-1 max-w-[16rem] truncate">{w.note}</span>}
-              <button className="ml-1 h-6 w-6 rounded-full inline-flex items-center justify-center text-muted hover:text-critical hover:bg-critical/10"
-                aria-label={`Remove ${w.cve_id}`} onClick={() => remove(w.id, w.cve_id)}>
-                <X size={13} />
-              </button>
-            </span>
+      </div>
+
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 14px", alignItems: "end", marginBottom: 14 }}>
+        <div style={{ flex: "0 1 230px" }}><label className="lab" htmlFor="q">Search</label>
+          <input id="q" className="field" value={q} placeholder="CVE, port or word"
+            onChange={(e) => { setQ(e.target.value); setLimit(PAGE); }} /></div>
+        <div role="group" aria-label="Which tool found it" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {[["all", `All tools, ${open.length}`], ["cve", `CVE match, ${counts("cve")}`], ["nuclei", `Nuclei, ${counts("nuclei")}`],
+            ["netexec", `NetExec, ${counts("netexec")}`]].map(([k, label]) => (
+            <button key={k} type="button" className="btn2" aria-pressed={tool === k} onClick={() => { setTool(k); setLimit(PAGE); }}>{label}</button>
           ))}
         </div>
-      )}
-    </Section>
-  );
-}
+        <label className="check"><input type="checkbox" checked={kevOnly} onChange={(e) => setKevOnly(e.target.checked)} />Only used in real attacks</label>
+        <label className="check"><input type="checkbox" checked={withFixed} onChange={(e) => setWithFixed(e.target.checked)} />Include fixed ({fixedCount})</label>
+      </div>
 
-// "Vulnerable version confirmed (+12.3)" -> { text, value }
-function parseReason(r: string) {
-  const m = r.match(/^(.*)\(([+-]?\d+(?:\.\d+)?)\)\s*$/);
-  return m ? { text: m[1].trim(), value: Number(m[2]) } : { text: r, value: null as number | null };
-}
-
-function Reasons({ reasons }: { reasons: string[] }) {
-  const parsed = reasons.map(parseReason);
-  const max = Math.max(1, ...parsed.map((p) => Math.abs(p.value || 0)));
-  return (
-    <ul className="space-y-1.5">
-      {parsed.map((p, i) => (
-        <li key={i} className="grid grid-cols-[minmax(0,1fr)_120px_48px] items-center gap-3 text-sm">
-          <span className="text-ink/90">{p.text}</span>
-          {p.value != null ? (
-            <>
-              <span className="h-2 rounded-full bg-panel2 border border-edge overflow-hidden">
-                <span className={`block h-full ${p.value >= 0 ? "bg-critical/70" : "bg-low/70"}`}
-                  style={{ width: `${(Math.abs(p.value) / max) * 100}%` }} />
-              </span>
-              <span className={`text-right tabular-nums font-semibold ${p.value >= 0 ? "text-critical" : "text-low"}`}>
-                {p.value > 0 ? "+" : ""}{p.value}
-              </span>
-            </>
-          ) : <span className="col-span-2" />}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-const TOOL_LABEL: Record<string, string> = { cve: "Nmap + CVE match", nuclei: "Nuclei", netexec: "NetExec" };
-
-export default function VulnPage() {
-  const { rows } = useTable<any>("vulnerabilities", { orderBy: "ml_risk_score", limit: 5000 });
-  const watch = useTable<any>("cve_watchlist", { orderBy: "created_at" });
-  const assets = useTable<any>("assets");
-  const services = useTable<any>("services", { limit: 2000 });
-  const watched = new Set(watch.rows.map((w) => w.cve_id));
-  const [kevOnly, setKevOnly] = useState(false);
-  const [source, setSource] = useState("all");
-  const [showClosed, setShowClosed] = useState(false);
-  const [q, setQ] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
-  const [limit, setLimit] = useState(100);   // long lists are shown 100 rows at a time
-
-  const ipOf = useMemo(() => {
-    const m: Record<string, string> = {};
-    assets.rows.forEach((a: any) => { m[a.id] = ipOnly(a.ip); });
-    return m;
-  }, [assets.rows]);
-  const svcOf = useMemo(() => {
-    const m: Record<string, any> = {};
-    services.rows.forEach((s: any) => { m[s.id] = s; });
-    return m;
-  }, [services.rows]);
-
-  const filtered = rows.filter(
-    (v) =>
-      (!kevOnly || v.in_kev) &&
-      (showClosed || (v.status || "open") === "open") &&
-      (source === "all" || (v.source || "cve") === source) &&
-      (!q || [v.cve_id, v.title, v.finding_key].some((x) => x?.toLowerCase().includes(q.toLowerCase())))
-  );
-
-  return (
-    <div>
-      <Topbar title="Vulnerabilities" />
-      <div className="p-4 sm:p-6 space-y-5">
-        <ConfigNotice />
-        <WatchlistCard rows={watch.rows} error={watch.error} reload={watch.reload} />
-
-        <Section flush title={`${filtered.length} ${filtered.length === 1 ? "finding" : "findings"}`}
-          sub="Highest risk first. Click a row to see why it got its score.">
-          <div className="flex flex-wrap gap-3 items-center px-5 pb-4">
-            <div className="relative">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-              <input
-                className="input w-64 pl-9"
-                placeholder="Search CVE or finding"
-                aria-label="Search findings"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-              />
-            </div>
-            <select className="select" aria-label="Which tool found it"
-              value={source} onChange={(e) => setSource(e.target.value)} title="Which tool found it">
-              <option value="all">All tools</option>
-              <option value="cve">Nmap + CVE match</option>
-              <option value="nuclei">Nuclei</option>
-              <option value="netexec">NetExec</option>
-            </select>
-            <label className={`inline-flex items-center gap-2 h-9 px-3 rounded-ctl border text-sm cursor-pointer ${kevOnly ? "border-critical/40 bg-critical/10 text-critical font-medium" : "border-edge text-ink/80"}`}>
-              <input type="checkbox" className="check" checked={kevOnly} onChange={(e) => setKevOnly(e.target.checked)} />
-              Only exploited (KEV)
-            </label>
-            <label className={`inline-flex items-center gap-2 h-9 px-3 rounded-ctl border text-sm cursor-pointer ${showClosed ? "border-low/40 bg-low/10 text-low font-medium" : "border-edge text-ink/80"}`}>
-              <input type="checkbox" className="check" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
-              Include fixed
-            </label>
-          </div>
-
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th className="th w-8"><span className="sr-only">Details</span></th>
-                  <th className="th">Finding</th>
-                  <th className="th">Where</th>
-                  <th className="th">Severity</th>
-                  <th className="th"><Term k="cvss">CVSS</Term></th>
-                  <th className="th"><Term k="epss">EPSS</Term></th>
-                  <th className="th"><Term k="ml">ML risk</Term></th>
-                </tr>
-              </thead>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "28px 36px", alignItems: "flex-start" }}>
+        <section aria-label="Findings" style={{ flex: "2.1 1 700px", minWidth: 0 }}>
+          <div className="scroll">
+            <table className="tbl" style={{ minWidth: 760 }}>
+              <thead><tr>
+                <th scope="col" style={{ width: "36%" }}>Finding</th><th scope="col" style={{ width: "19%" }}>Where</th>
+                <th scope="col" style={{ width: "10%" }}>Severity</th><th scope="col" className="r" style={{ width: "7%" }}>CVSS</th>
+                <th scope="col" className="r" style={{ width: "8%" }}>EPSS</th><th scope="col" style={{ width: "12%" }}>Found by</th>
+                <th scope="col" className="r" style={{ width: "8%" }}>Risk</th>
+              </tr></thead>
               <tbody>
-                {filtered.slice(0, limit).map((v) => {
-                  const isOpen = open === v.id;
-                  const svc = svcOf[v.service_id];
+                {shown.map((v) => {
+                  const w = where(v);
+                  const tags = [v.in_kev && "Used in real attacks", v.confidence === "version-unconfirmed" && "Unconfirmed",
+                    !isOpen(v) && "Fixed"].filter(Boolean).join(", ");
                   return (
-                    <Fragment key={v.id}>
-                      <tr className={`row-hover cursor-pointer ${isOpen ? "row-active" : ""}`}
-                        onClick={() => setOpen(isOpen ? null : v.id)} aria-expanded={isOpen}>
-                        <td className="td pr-0 text-muted">
-                          <ChevronRight size={16} className={`transition-transform ${isOpen ? "rotate-90 text-accent-ink" : ""}`} />
-                        </td>
-                        <td className="td">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="ident font-semibold">{v.cve_id || v.title || v.finding_key}</span>
-                            <KevBadge on={v.in_kev} />
-                            {v.source && v.source !== "cve" && (
-                              <Badge tone="info" title={v.cve_id && v.title ? v.title : v.finding_key}>{TOOL_LABEL[v.source] || v.source}</Badge>
-                            )}
-                            {watched.has(v.cve_id) && <Badge tone="accent">Watchlist</Badge>}
-                            {v.confidence === "version-unconfirmed" && (
-                              <Badge title="nmap could not prove the installed version is affected. Check the host before fixing.">Unconfirmed</Badge>
-                            )}
-                            {v.status && v.status !== "open" && <Badge tone="low">{v.status === "remediated" ? "Fixed" : v.status}</Badge>}
-                          </div>
-                          {v.cve_id && v.title && v.title !== v.cve_id && (
-                            <div className="text-xs text-muted mt-0.5 max-w-[48ch] truncate">{v.title}</div>
-                          )}
-                        </td>
-                        <td className="td whitespace-nowrap">
-                          <span className="ident">{ipOf[v.asset_id] || "–"}</span>
-                          {svc?.port != null && <span className="text-muted ident">:{svc.port}</span>}
-                          {svc?.service_name && <div className="text-xs text-muted">{svc.service_name}</div>}
-                        </td>
-                        <td className="td"><SeverityBadge level={v.severity} /></td>
-                        <td className="td tabular-nums">{v.cvss_score ?? "–"}</td>
-                        <td className="td tabular-nums">{v.epss_score != null ? (v.epss_score * 100).toFixed(1) + "%" : "–"}</td>
-                        <td className="td"><RiskBar score={v.ml_risk_score} /></td>
-                      </tr>
-                      {isOpen && (
-                        <tr className="bg-panel2/60">
-                          <td className="td" />
-                          <td className="td" colSpan={6}>
-                            <div className="grid gap-5 lg:grid-cols-2 py-1">
-                              <div>
-                                <div className="text-xs font-semibold text-muted mb-1">What it is</div>
-                                <p className="text-sm text-ink/90 leading-relaxed max-w-[70ch]">{v.description || "No description."}</p>
-                                {v.evidence && (
-                                  <>
-                                    <div className="text-xs font-semibold text-muted mt-3 mb-1">Evidence seen on the host</div>
-                                    <div className="codebox">{v.evidence}</div>
-                                  </>
-                                )}
-                                {v.confidence === "version-unconfirmed" && (
-                                  <p className="text-sm text-medium mt-3">
-                                    The version could not be confirmed. Check the installed version on the host before fixing.
-                                  </p>
-                                )}
-                              </div>
-                              {Array.isArray(v.ml_reasons) && v.ml_reasons.length > 0 && (
-                                <div>
-                                  <div className="text-xs font-semibold text-muted mb-2">
-                                    Why the score is {Number(v.ml_risk_score ?? 0).toFixed(0)} (red raises it, green lowers it)
-                                  </div>
-                                  <Reasons reasons={v.ml_reasons} />
-                                </div>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                    <tr key={v.id} className={sel?.id === v.id ? "on" : ""}>
+                      <th scope="row">
+                        <button type="button" className="rowbtn" onClick={() => setChosen(v.id)} aria-pressed={sel?.id === v.id}>
+                          <b style={{ fontWeight: 600 }}>{findingName(v)}</b><br />
+                          {v.impact || (v.cve_id ? v.title !== v.cve_id && v.title : "") || ""}
+                          {tags && <><br /><span className={`tag${v.in_kev ? " kev" : ""}`}>{tags}</span></>}
+                        </button>
+                      </th>
+                      <td>{manyMachines && <>{ipOf[v.asset_id]}<br /></>}{w.port != null ? `Port ${w.port}` : ""}<br />{w.soft}</td>
+                      <td style={{ textTransform: "capitalize" }}>{v.severity || "info"}</td>
+                      <td className="r num">{v.cvss_score != null ? num(v.cvss_score).toFixed(1) : ""}</td>
+                      <td className="r num">{v.epss_score ? `${(num(v.epss_score) * 100).toFixed(1)}%` : "none"}</td>
+                      <td>{TOOL_NAME[v.source || "cve"] || v.source}</td>
+                      <td className="r"><span className="risk num" style={{ background: badgeColor(v.ml_risk_score) }}>{num(v.ml_risk_score).toFixed(1)}</span></td>
+                    </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          {filtered.length > limit && (
-            <div className="flex flex-wrap items-center justify-center gap-3 border-t border-edge px-5 py-4 text-sm text-muted">
-              Showing {limit} of {filtered.length}
-              <button className="btn btn-sm" onClick={() => setLimit(limit + 100)}>Show 100 more</button>
-              <button className="btn btn-ghost btn-sm" onClick={() => setLimit(filtered.length)}>Show all</button>
-            </div>
-          )}
-          {!filtered.length && (
-            <Empty msg="No findings match" hint={rows.length ? "Clear the search or the filters to see more." : "Findings appear after the first scan."} />
-          )}
-        </Section>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 20px", marginTop: 14 }}>
+            <span>{list.length ? `Showing ${shown.length} of ${list.length}.` : vulns.loading ? "Loading" :
+              vulns.rows.length ? "Nothing matches. Clear the search or choose another tool." : "Findings appear here after the first scan."}</span>
+            {list.length > limit && <button type="button" className="btn2" onClick={() => setLimit(limit + PAGE)}>Show 100 more</button>}
+            {list.length > limit && <button type="button" className="lbtn" onClick={() => setLimit(list.length)}>Show all</button>}
+          </div>
+        </section>
+
+        {sel && (
+          <div style={{ flex: "1 1 360px", minWidth: 0, position: "sticky", top: 12 }}>
+            <aside aria-label="The chosen finding" className="panel" style={{ padding: "22px 24px 24px" }}>
+              <h2 className="h2">{findingName(sel)}</h2>
+              <p className="pm" style={{ margin: "4px 0 14px" }}>
+                {sel.impact ? `${sel.impact}. ` : ""}{ipOf[sel.asset_id]}{selSvc ? `, port ${selSvc.port}` : ""}.
+              </p>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <div className="num" style={{ font: "600 58px/1 var(--cond)", color: badgeColor(sel.ml_risk_score) }}>{num(sel.ml_risk_score).toFixed(1)}</div>
+                <div className="pm">out of 100,<br />grade {gradeOf(num(sel.ml_risk_score))}</div>
+              </div>
+              <div style={{ marginTop: 14 }}><Breakdown reasons={sel.ml_reasons} score={num(sel.ml_risk_score)} dark /></div>
+              <h3 className="h3" style={{ marginTop: 18 }}>What it is</h3>
+              <p style={{ margin: "4px 0 0" }}>{sel.description || "No description was saved."}</p>
+              {sel.confidence === "version-unconfirmed" && (
+                <p style={{ margin: "8px 0 0" }}>The exact version could not be confirmed. Check the machine before fixing.</p>
+              )}
+              <h3 className="h3" style={{ marginTop: 16 }}>Proof from the machine</h3>
+              <code className="code" style={{ marginTop: 4, background: "#0E212A", color: "var(--p-ink)", fontSize: 14 }}>
+                {sel.evidence || "No proof was saved. Run a new scan to see it."}
+              </code>
+            </aside>
+          </div>
+        )}
       </div>
-    </div>
+
+      <Watchlist found={watchedFound} />
+    </>
   );
 }

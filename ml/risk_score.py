@@ -30,7 +30,8 @@ real data:
 
 The weights are a design choice of this project (as the proposal states); only L is
 learned from data, because no real labelled data exists for the network context.
-Explanations are exact: each reason is that term's points in the final score.
+Explanations are exact: every term is listed with its points, then the version
+discount and the KEV band, and the lines add up to the score.
 
 Public API:
   exploit_likelihood(vulns)  -> L for each finding
@@ -182,29 +183,56 @@ def kev_band(raw: float, in_kev: bool, confirmed: bool) -> float:
     return max(raw, KEV_FLOOR) if (in_kev and confirmed) else min(raw, NON_KEV_CAP)
 
 
+def _round_to_total(values: list[float], total: float) -> list[float]:
+    """Round each value to 0.1 so that the rounded values add up to `total`
+    (largest-remainder rounding: no value moves by 0.1 or more)."""
+    steps = [round(v * 10) for v in values]
+    want = round(total * 10)
+    diff = want - sum(steps)
+    # give the missing tenths to the values that were rounded the most the other way
+    order = sorted(range(len(values)), key=lambda i: (values[i] * 10 - steps[i]) * (1 if diff > 0 else -1),
+                   reverse=True)
+    for i in order[:abs(diff)]:
+        steps[i] += 1 if diff > 0 else -1
+    return [s / 10 for s in steps]
+
+
 def score_vector(vec: list[float]) -> tuple[float, list[dict]]:
-    """Score + exact reasons: each term's points in the score (top 5, |points| >= 0.5)."""
+    """Score + its exact breakdown, in the order of the formula:
+
+      * every term with points, at its full points
+      * an unconfirmed version: one line that takes off 25 % of the total
+      * the KEV band (raised to 80, limited to 79) or the 100 maximum: one line
+
+    The lines add up exactly to the returned score (both rounded to 0.1)."""
     t = terms(vec)
     confirmed = float(vec[_IDX["version_confirmed"]]) > 0.5
     in_kev = float(vec[_IDX["in_kev"]]) > 0.5
-    conf = 1.0 if confirmed else UNCONFIRMED_FACTOR
-    contribs = [{"feature": n, "contribution": round(p * conf, 1), "why": explain(n, float(vec[_IDX[n]]))}
-                for n, p in t.items() if abs(p * conf) >= 0.5]
+    lines = [{"feature": n, "contribution": p, "why": explain(n, float(vec[_IDX[n]]))}
+             for n, p in t.items() if abs(p) >= 0.005]
+    total = sum(t.values())
     if not confirmed:
-        drop = sum(t.values()) * (1 - UNCONFIRMED_FACTOR)
-        if drop >= 0.5:
-            contribs.append({"feature": "version_confirmed", "contribution": round(-drop, 1),
-                             "why": explain("version_confirmed", 0.0)})
-    raw = formula(vec)
-    final = kev_band(raw, in_kev, confirmed)
-    if final - raw >= 0.05:
-        contribs.append({"feature": "kev_band", "contribution": round(final - raw, 1),
-                         "why": "Attacked in the wild (CISA KEV): kept in the top band"})
-    elif raw - final >= 0.05:
-        contribs.append({"feature": "kev_band", "contribution": round(final - raw, 1),
-                         "why": "Not confirmed as attacked (KEV): kept below the KEV band"})
-    contribs.sort(key=lambda c: abs(c["contribution"]), reverse=True)
-    return round(final, 1), contribs[:5]
+        drop = total * (1 - UNCONFIRMED_FACTOR)
+        if drop >= 0.005:
+            lines.append({"feature": "version_confirmed", "contribution": -drop,
+                          "why": explain("version_confirmed", 0.0)})
+    before_band = total * (1.0 if confirmed else UNCONFIRMED_FACTOR)
+    final = kev_band(formula(vec), in_kev, confirmed)
+    change = final - before_band
+    if abs(change) >= 0.005:
+        if change > 0:
+            why = "On the attacked list with a confirmed version: raised to 80"
+        elif before_band > 100.0 and final == 100.0:
+            why = "Limited to the maximum of 100"
+        elif in_kev:
+            why = "On the attacked list, but the version is not confirmed: limited to 79"
+        else:
+            why = "Not on the attacked list (CISA KEV): limited to 79"
+        lines.append({"feature": "kev_band", "contribution": change, "why": why})
+    score = round(final, 1)
+    for line, value in zip(lines, _round_to_total([x["contribution"] for x in lines], score)):
+        line["contribution"] = value
+    return score, [x for x in lines if x["contribution"] != 0]
 
 
 def score_host(host_result: dict) -> dict:

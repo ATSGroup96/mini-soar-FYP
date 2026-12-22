@@ -1,22 +1,20 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import AppShell from "@/components/AppShell";
 import AuthGate from "@/components/AuthGate";
+import Shell from "@/components/Shell";
 import { THEME_BOOT } from "@/lib/theme";
 
-// Fonts are the ones Windows already has (no download, so the build also works
-// offline in the lab): Segoe UI for reading, Bahnschrift (a narrow DIN face) for
-// titles and big numbers, Cascadia Mono / Consolas only for identifiers
-// (IPs, CVE ids, hashes, commands). See tailwind.config.ts and globals.css.
+// Fonts (Barlow, Barlow Semi Condensed) are saved in public/fonts and loaded in
+// globals.css, so the dashboard looks the same offline in the lab.
 
 export const metadata: Metadata = {
-  title: "Mini-SOAR · CAASM Platform",
-  description: "Network Vulnerability Management & Auto-Remediation (lab-only)",
+  title: "Mini-SOAR",
+  description: "Network vulnerability scanner with ML risk scoring (lab only)",
   manifest: "/manifest.json",
 };
 
 export const viewport: Viewport = {
-  themeColor: "#3F3FCF",
+  themeColor: "#1C323D",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -25,9 +23,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
       </head>
-      <body className="min-h-screen bg-base text-ink">
+      <body>
         <AuthGate>
-          <AppShell>{children}</AppShell>
+          <Shell>{children}</Shell>
         </AuthGate>
       </body>
     </html>

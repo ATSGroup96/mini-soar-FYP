@@ -56,6 +56,8 @@ export const api = {
   scanStatus: () => call("/scan/status"),
   getScope: () => call("/scope"),
   checkTarget: (ip: string) => call(`/targets/${encodeURIComponent(ip)}/check`),
+  alertsRead: (body: { ids?: string[]; all?: boolean; read?: boolean }) =>
+    post("/notifications/read", body),
   authorizeAsset: (ip: string, authorized = true, note = "") =>
     post("/assets/authorize", { ip, authorized, note }),
   setScope: (payload: {
