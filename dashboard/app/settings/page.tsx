@@ -47,7 +47,7 @@ export default function SettingsPage() {
 
   return (
     <>
-      <h1 className="h1">{err ? "The scanner is not reachable" : !st ? "Checking the scanner" : allOk ? "Everything is ready for a scan" : "Something needs attention"}</h1>
+      <h1 className="h1">{err ? "The scanner is not reachable" : !st || !scope ? "Checking the scanner" : allOk ? "Everything is ready for a scan" : "Something needs attention"}</h1>
       <p className="lede">{err ? `Start Mini-SOAR with run.bat, then reload this page. (${err})` : "The parts of the scanner, the network it may touch, and who can use it."}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "30px 60px", alignItems: "flex-start" }}>
         <section style={{ flex: "1.15 1 520px", minWidth: 0 }}>

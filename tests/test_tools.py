@@ -52,6 +52,7 @@ def test_command_is_non_intrusive():
     assert {"dos", "fuzz", "intrusive", "osint", "brute-force"} <= set(etags)
     # no exploit-style checks (proposal: non-intrusive only)
     assert {"rce", "sqli", "lfi", "rfi", "traversal", "file-upload"} <= set(etags)
+    assert "backdoor" in etags      # the vsftpd template runs a command through the backdoor
     tags = cmd[cmd.index("-tags") + 1].split(",")
     assert "default-login" in tags and "panel" in tags
     assert "cve" not in tags                     # CVEs come from the offline matcher

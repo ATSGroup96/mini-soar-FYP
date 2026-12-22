@@ -120,7 +120,8 @@ export default function VulnerabilitiesPage() {
     <>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 24px", alignItems: "end", justifyContent: "space-between" }}>
         <div>
-          <h1 className="h1">{open.length} finding{open.length === 1 ? "" : "s"}, highest risk first</h1>
+          <h1 className="h1">{vulns.loading ? "Loading the findings" : vulns.error ? "The findings could not be loaded"
+            : `${open.length} finding${open.length === 1 ? "" : "s"}, highest risk first`}</h1>
           <p className="lede">Choose a finding to see what it is, the proof, and how its score was calculated.</p>
         </div>
       </div>
@@ -130,8 +131,8 @@ export default function VulnerabilitiesPage() {
           <input id="q" className="field" value={q} placeholder="CVE, port or word"
             onChange={(e) => { setQ(e.target.value); setLimit(PAGE); }} /></div>
         <div role="group" aria-label="Which tool found it" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {[["all", `All tools, ${open.length}`], ["cve", `CVE match, ${counts("cve")}`], ["nuclei", `Nuclei, ${counts("nuclei")}`],
-            ["netexec", `NetExec, ${counts("netexec")}`]].map(([k, label]) => (
+          {[["all", "All tools", open.length], ["cve", "CVE match", counts("cve")], ["nuclei", "Nuclei", counts("nuclei")],
+            ["netexec", "NetExec", counts("netexec")]].map(([k, name, n]) => [String(k), vulns.loading ? String(name) : `${name}, ${n}`]).map(([k, label]) => (
             <button key={k} type="button" className="btn2" aria-pressed={tool === k} onClick={() => { setTool(k); setLimit(PAGE); }}>{label}</button>
           ))}
         </div>

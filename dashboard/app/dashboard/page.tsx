@@ -48,13 +48,15 @@ function Route({ scope, name, ip, live, found }: { scope: string; name: string; 
   );
 }
 
-function Figures({ ports, findings, kev }: { ports: number; findings: number; kev: number }) {
+function Figures({ ports, findings, kev, wait = "" }: { ports: number; findings: number; kev: number; wait?: string }) {
   const big = { font: "600 32px/1.1 var(--cond)", color: "#FFFFFF" } as const;
   return (
     <div className="pm num" style={{ display: "flex", flexWrap: "wrap", gap: "6px 34px", fontSize: 16 }}>
+      {wait ? <div>{wait}</div> : <>
       <div><span style={big}>{ports}</span> open port{ports === 1 ? "" : "s"}</div>
       <div><span style={big}>{findings}</span> finding{findings === 1 ? "" : "s"}</div>
       <div><span style={big}>{kev}</span> used in real attacks</div>
+      </>}
     </div>
   );
 }
@@ -166,6 +168,9 @@ export default function Overview() {
   const failReason = progress?.error || lastRow?.summary?.error || "unknown reason";
   const loading = assets.loading || services.loading || vulns.loading;
   const empty = !running && !loading && assets.rows.length === 0;
+  // until every table is read, a count of 0 would be wrong: show a text instead
+  const wait = running ? "" : loading ? "Loading the ports and findings"
+    : services.error || vulns.error ? "The ports and findings could not be loaded. Reload the page." : "";
   const pct = percentDone(progress, now);
   const machineFound = running ? Boolean(progress?.machine) : Boolean(asset);
   const ip = running ? progress?.machine || "" : ipOnly(asset?.ip);
@@ -187,7 +192,7 @@ export default function Overview() {
     headline = "No scan has been run yet";
     sub = "Press Run scan. Each socket will show one open port of the machine we find.";
   } else if (asset) {
-    const noPorts = !loading && ports.length === 0;
+    const noPorts = !wait && ports.length === 0;
     headline = noPorts ? "No open ports on this machine"
       : asset.risk_score == null ? "This machine is not scored" : `This machine is ${GRADE_HEADLINE[grade] || "scored"}`;
     const worst = ports[riskiest];
@@ -197,7 +202,7 @@ export default function Overview() {
     sub = (noPorts
       ? `${ipOnly(asset.ip)} answered the scanner, but none of the ports we check is open. So there is nothing to score. `
       : `${ipOnly(asset.ip)}${asset.os_guess ? ` runs ${asset.os_guess}` : ""}. `) +
-      (worst && worst.risk ? `The ${worst.name} service on port ${worst.port} is the biggest risk. Choose any port to see why. ` : "") +
+      (!wait && worst && worst.risk ? `The ${worst.name} service on port ${worst.port} is the biggest risk. Choose any port to see why. ` : "") +
       (!inLastScan ? `Last seen: ${fmtDate(asset.last_seen)}.` : lastDone ? `Last scan: ${fmtDate(lastDone.finished_at)}${lastDone.summary?.duration_sec ? `, took ${fmtDuration(lastDone.summary.duration_sec)}` : ""}.` : "");
   } else {
     headline = "Loading the results";
@@ -227,7 +232,7 @@ export default function Overview() {
         </div>
       )}
 
-      <PortPanel ports={ports} active={empty ? -1 : active} onPick={(i) => setSel(i)} onHover={setHov}
+      <PortPanel ports={wait ? [] : ports} active={empty || wait ? -1 : active} onPick={(i) => setSel(i)} onHover={setHov}
         core={running ? `${pct}%` : empty || !asset || asset.risk_score == null ? "" : grade}
         coreNote={running ? "done" : empty || !asset ? "no data" : asset.risk_score == null ? "not scored" : `${Math.round(num(asset.risk_score))} of 100`}
         coreHot={!running && !empty && Boolean(asset) && num(asset?.risk_score) >= 80} sweeping={running}>
@@ -237,7 +242,7 @@ export default function Overview() {
         </div>
         <Figures ports={running ? progress?.totals.open_ports || 0 : ports.length}
           findings={running ? progress?.totals.findings || 0 : mine.length}
-          kev={running ? progress?.totals.kev || 0 : kev} />
+          kev={running ? progress?.totals.kev || 0 : kev} wait={empty ? "" : wait} />
       </PortPanel>
 
       {running && progress && <LiveScan p={progress} />}
@@ -253,7 +258,7 @@ export default function Overview() {
         </section>
       )}
 
-      {!running && asset && (
+      {!running && asset && !wait && (
         <>
           <section aria-label="Findings by severity" style={{ display: "flex", flexWrap: "wrap", gap: "14px 40px", alignItems: "center", marginTop: 24 }}>
             <div style={{ flex: "1 1 640px", minWidth: 0 }}>
