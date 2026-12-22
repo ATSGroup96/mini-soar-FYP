@@ -456,27 +456,6 @@ def totp_enroll(req: EnrollReq, prof: dict = Depends(viewer)):
     return {"qr": totp_2fa.qr_png_base64(uri), "otpauth_uri": uri}
 
 
-# ----- alerts ----------------------------------------------------------------
-class AlertsReadReq(BaseModel):
-    ids: list[str] = []
-    all: bool = False          # every alert that is not read yet
-    read: bool = True          # False = mark as new again
-
-
-@app.post("/notifications/read")
-def alerts_read(req: AlertsReadReq, prof: dict = Depends(viewer)):
-    """Mark alerts as read (or as new again). Browsers may only read the
-    notifications table, so this goes through the API (service key)."""
-    if not req.all and not req.ids:
-        raise HTTPException(400, "give 'ids' or 'all': true")
-    q = _client().table("notifications").update({"read": req.read})
-    q = q.eq("read", False) if req.all else q.in_("id", req.ids[:500])
-    rows = q.execute().data or []
-    log_event(_actor(prof), "alerts.read" if req.read else "alerts.unread", "",
-              {"count": len(rows), "all": req.all})
-    return {"updated": len(rows)}
-
-
 # ----- audit + reports -------------------------------------------------------
 @app.get("/audit/verify")
 def audit_verify(prof: dict = Depends(viewer)):

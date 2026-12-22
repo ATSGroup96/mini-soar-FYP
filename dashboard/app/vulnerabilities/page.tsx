@@ -5,7 +5,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Breakdown from "@/components/Breakdown";
 import { useTable } from "@/lib/useData";
-import { api } from "@/lib/api";
 import { getSupabase } from "@/lib/supabaseClient";
 import {
   type Asset, type Service, type Vuln, TOOL_NAME, badgeColor, findingName, gradeOf, ipOnly, isOpen, num,
@@ -47,7 +46,7 @@ function Watchlist({ found }: { found: Set<string> }) {
       <div style={{ flex: "1 1 380px" }}>
         <h2 className="h2">Watchlist</h2>
         <p style={{ margin: "6px 0 0", maxWidth: "52ch" }}>
-          Add a CVE you are worried about. When a scan finds it, you get an alert on the Alerts page, even if its risk is low.
+          Add a CVE you are worried about. When a scan finds it, the finding says "on CVE watchlist" in its reasons, even if its risk is low.
         </p>
       </div>
       <div style={{ flex: "1.6 1 560px", minWidth: 0 }}>
@@ -84,7 +83,6 @@ export default function VulnerabilitiesPage() {
   const [withFixed, setWithFixed] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [pdf, setPdf] = useState("");
 
   useEffect(() => {
     const s = new URLSearchParams(window.location.search).get("q");
@@ -113,12 +111,6 @@ export default function VulnerabilitiesPage() {
   const selSvc = sel ? svcOf[sel.service_id || ""] : undefined;
   const watchedFound = new Set(open.map((v) => v.cve_id || ""));
 
-  async function downloadPdf() {
-    setPdf("Making the report");
-    try { await api.downloadReport(); setPdf(""); }
-    catch (e: any) { setPdf(`The report could not be made: ${e.message}`); }
-  }
-
   const where = (v: Vuln) => {
     const s = svcOf[v.service_id || ""];
     return { port: s?.port, soft: s ? [s.product, s.version].filter(Boolean).join(" ") || s.service_name || "" : "" };
@@ -130,10 +122,6 @@ export default function VulnerabilitiesPage() {
         <div>
           <h1 className="h1">{open.length} finding{open.length === 1 ? "" : "s"}, highest risk first</h1>
           <p className="lede">Choose a finding to see what it is, the proof, and how its score was calculated.</p>
-        </div>
-        <div style={{ marginBottom: 18 }}>
-          <button type="button" className="btn2" onClick={downloadPdf}>Download report (PDF)</button>
-          {pdf && <p role="status" className="mut" style={{ margin: "6px 0 0" }}>{pdf}</p>}
         </div>
       </div>
 

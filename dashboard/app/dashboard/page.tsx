@@ -108,7 +108,6 @@ export default function Overview() {
   const [chosenIp, setChosenIp] = useState<string | null>(null);
   const [sel, setSel] = useState<number | null>(null);
   const [hov, setHov] = useState(-1);
-  const [pdf, setPdf] = useState("");
 
   // a scan just ended: read everything again (the scans table sends no live updates)
   const wasRunning = useRef(false);
@@ -198,12 +197,6 @@ export default function Overview() {
     sub = "";
   }
 
-  async function downloadPdf() {
-    setPdf("Making the report. This takes a few seconds.");
-    try { await api.downloadReport(); setPdf(""); }
-    catch (e: any) { setPdf(`The report could not be made: ${e.message}`); }
-  }
-
   return (
     <>
       {failed && (
@@ -274,10 +267,6 @@ export default function Overview() {
                 Severity says how bad a weakness can be. The risk score also counts how likely an attack is, so a critical
                 finding can still have a lower risk.
               </p>
-            </div>
-            <div style={{ flex: "0 1 270px" }}>
-              <button type="button" className="btn2" style={{ width: "100%" }} onClick={downloadPdf}>Download report (PDF)</button>
-              <p className="mut" style={{ margin: "6px 0 0", fontSize: 15 }}>{pdf || "Summary, machines and every finding from the last scan."}</p>
             </div>
           </section>
 

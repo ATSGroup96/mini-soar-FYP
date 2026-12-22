@@ -22,10 +22,6 @@ export const HELP: Record<string, [string, string][]> = {
     ["Unconfirmed:", "the software matches, but its exact version could not be proved. Check the machine before fixing."],
     ["Nuclei and NetExec:", "tools that test the machine itself. The other findings come from matching software versions with CVEs."],
   ],
-  "/alerts": [
-    ["Alerts", "tell you what changed on the network since the scan before."],
-    ["Findings", "are the weaknesses themselves. They are on the Vulnerabilities page."],
-  ],
   "/settings": [
     ["Green socket:", "this part is working. It turns red when something is missing, with the step to repair it."],
     ["Allowed network:", "a safety rule. The scanner never contacts an address outside it."],

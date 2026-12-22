@@ -386,19 +386,3 @@ def test_scan_status_shows_live_progress(api, viewer, analyst, monkeypatch):
     s = wait_scan(api, viewer["h"])
     assert s["state"] == "done" and s["progress"]["state"] == "done"
     assert api.get("/scan/status").status_code == 401          # needs a login
-
-
-def test_alerts_mark_read_and_new(api, supa, viewer):
-    a = supa.add("notifications", level="high", title="Unknown device", body="x")
-    b = supa.add("notifications", level="high", title="Watchlisted CVE found", body="y")
-    assert api.post("/notifications/read", json={"all": True}).status_code == 401
-    assert api.post("/notifications/read", headers=viewer["h"], json={}).status_code == 400
-    r = api.post("/notifications/read", headers=viewer["h"], json={"ids": [a["id"]]}).json()
-    assert r == {"updated": 1}
-    assert [n["read"] for n in supa.rows("notifications")] == [True, False]
-    r = api.post("/notifications/read", headers=viewer["h"], json={"all": True}).json()
-    assert r == {"updated": 1} and all(n["read"] for n in supa.rows("notifications"))
-    r = api.post("/notifications/read", headers=viewer["h"],
-                 json={"ids": [b["id"]], "read": False}).json()
-    assert r == {"updated": 1}
-    assert [n["read"] for n in supa.rows("notifications")] == [True, False]

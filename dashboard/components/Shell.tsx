@@ -1,12 +1,11 @@
 "use client";
-// Page frame for every page: header (pages, alerts count, page help, night
+// Page frame for every page: header (pages, page help, night
 // view, sign out, Run scan), the page, and the footer with the team names.
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ThemeProvider, useTheme } from "@/lib/theme";
 import { ScanProvider, useScan } from "@/lib/scan";
-import { useTable } from "@/lib/useData";
 import { getSupabase, supabaseConfigured } from "@/lib/supabaseClient";
 import { HELP } from "@/lib/help";
 
@@ -14,7 +13,6 @@ const PAGES = [
   { href: "/dashboard", name: "Overview" },
   { href: "/assets", name: "Assets" },
   { href: "/vulnerabilities", name: "Vulnerabilities" },
-  { href: "/alerts", name: "Alerts" },
   { href: "/settings", name: "Settings" },
 ];
 
@@ -22,15 +20,13 @@ function Header({ help, toggleHelp }: { help: boolean; toggleHelp: () => void })
   const path = usePathname() || "/dashboard";
   const { theme, toggle } = useTheme();
   const { running, start } = useScan();
-  const alerts = useTable<{ read: boolean }>("notifications", { orderBy: "created_at", limit: 1000 });
-  const unread = alerts.rows.filter((n) => !n.read).length;
   return (
     <header className="hdr">
       <Link href="/dashboard" className="logo">Mini-SOAR</Link>
       <nav aria-label="Pages" className="nav">
         {PAGES.map((p) => (
           <Link key={p.href} href={p.href} aria-current={path.startsWith(p.href) ? "page" : undefined}>
-            {p.name === "Alerts" && unread ? `Alerts (${unread})` : p.name}
+            {p.name}
           </Link>
         ))}
       </nav>
