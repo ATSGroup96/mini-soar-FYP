@@ -187,7 +187,7 @@ export default function Overview() {
     headline = "No scan has been run yet";
     sub = "Press Run scan. Each socket will show one open port of the machine we find.";
   } else if (asset) {
-    headline = `This machine is ${GRADE_HEADLINE[grade] || "scored"}`;
+    headline = asset.risk_score == null ? "This machine is not scored" : `This machine is ${GRADE_HEADLINE[grade] || "scored"}`;
     const worst = ports[riskiest];
     sub = `${ipOnly(asset.ip)}${asset.os_guess ? ` runs ${asset.os_guess}` : ""}. ` +
       (worst && worst.risk ? `The ${worst.name} service on port ${worst.port} is the biggest risk. Choose any port to see why. ` : "") +
@@ -214,15 +214,15 @@ export default function Overview() {
           {assets.rows.map((a) => (
             <button key={a.id} type="button" className="btn2" aria-pressed={a.id === asset?.id}
               onClick={() => { setChosenIp(ipOnly(a.ip)); setSel(null); }}>
-              {ipOnly(a.ip)}, grade {a.risk_grade || gradeOf(num(a.risk_score))}
+              {ipOnly(a.ip)}, {a.risk_score == null ? "not scored" : `grade ${a.risk_grade || gradeOf(num(a.risk_score))}`}
             </button>
           ))}
         </div>
       )}
 
       <PortPanel ports={ports} active={empty ? -1 : active} onPick={(i) => setSel(i)} onHover={setHov}
-        core={running ? `${pct}%` : empty || !asset ? "" : grade}
-        coreNote={running ? "done" : empty || !asset ? "no data" : `${Math.round(num(asset.risk_score))} of 100`}
+        core={running ? `${pct}%` : empty || !asset || asset.risk_score == null ? "" : grade}
+        coreNote={running ? "done" : empty || !asset ? "no data" : asset.risk_score == null ? "not scored" : `${Math.round(num(asset.risk_score))} of 100`}
         coreHot={!running && !empty && Boolean(asset) && num(asset?.risk_score) >= 80} sweeping={running}>
         <div>
           <h1 className="h1">{headline}</h1>
